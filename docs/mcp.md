@@ -54,7 +54,9 @@ Use the **interpreter that has the `mcp` package** (usually your project **`.ven
 
 ## Resync and discovery
 
-With MCP enabled, reconnects after **`/mcp`** or relevant **`/set agent …`** changes are **scheduled in the background** so the REPL returns immediately. Use **`/mcp status`** or watch **`stderr`** for **`[mcp]`** lines to confirm tools and errors.
+With MCP enabled, reconnects after **`/mcp`** or relevant **`/set agent …`** changes are **scheduled in the background** so the REPL returns immediately. **`[mcp]`** status lines report the result (on **`stderr`** in the CLI, in the focused lane's transcript in **`agent_tui`**); **`/mcp status`** shows tools and errors at any time. When a reconnect changes the discovered tools, every open session is updated: tools that no longer exist are dropped, new ones are enabled (unless that session ran **`/mcp session off`**), and tools you disabled individually stay off.
+
+Servers are shared by every session in the process and are started once: opening another **`agent_tui`** lane or running **`/fork`** reuses the running servers (they are only restarted by **`/mcp reload`**, **`/set tools reload`**, or a change to **`agent.mcp_enabled`** / **`agent.mcp_servers`**). Stdio server subprocesses are stopped when the agent exits. **`agent --help`** does not start any servers.
 
 ---
 

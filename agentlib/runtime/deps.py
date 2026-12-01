@@ -1,4 +1,4 @@
-"""Dependency bundle for `run_agent_conversation_turn` (injected from agent.py wiring)."""
+"""Dependency bundle for `run_agent_conversation_turn` (built by ``AgentApp.conversation_turn_deps``)."""
 
 from __future__ import annotations
 

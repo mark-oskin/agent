@@ -396,6 +396,7 @@ def test_transcript_verbose_includes_tool_marker_in_stdout(monkeypatch):
             j(action="answer", answer="ok"),
         ],
         stub_search_web=lambda q: WEB,
+        raw_stdout=True,
     )
     assert "[*] Executing tool: search_web" in out
     assert out.rstrip().endswith("ok")
@@ -411,6 +412,7 @@ def test_transcript_verbose_1_shows_tools_not_full_stream_path(monkeypatch):
             j(action="answer", answer="ok"),
         ],
         stub_search_web=lambda q: WEB,
+        raw_stdout=True,
     )
     assert "[*] Executing tool: search_web" in out
     assert out.rstrip().endswith("ok")

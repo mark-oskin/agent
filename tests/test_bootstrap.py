@@ -27,13 +27,26 @@ def test_agent_py_imports_from_parent_cwd():
 
 
 def test_bootstrap_does_not_import_agentlib():
-    """Regression: bootstrap must run before agentlib (session imports requests)."""
-    for key in list(sys.modules):
-        if key == "agentlib" or key.startswith("agentlib."):
-            del sys.modules[key]
-    import _bootstrap  # noqa: F401
+    """Regression: bootstrap must run before agentlib (session imports requests).
 
-    assert "agentlib.session" not in sys.modules
+    Runs in a subprocess: purging ``agentlib`` from this process's ``sys.modules`` would
+    make later tests import second copies of every module (monkeypatches and
+    ``isinstance`` checks then silently miss).
+    """
+    proc = subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            "import sys, _bootstrap; "
+            "bad = [m for m in sys.modules if m == 'agentlib' or m.startswith('agentlib.')]; "
+            "assert not bad, bad",
+        ],
+        cwd=str(PROJECT),
+        capture_output=True,
+        text=True,
+        timeout=60,
+    )
+    assert proc.returncode == 0, proc.stderr or proc.stdout
 
 
 def test_bootstrap_adds_project_to_sys_path():

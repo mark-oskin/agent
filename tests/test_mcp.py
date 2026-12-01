@@ -131,7 +131,7 @@ def test_mcp_registry_install_disabled():
     from agentlib.tools import mcp_registry
 
     mcp_registry.install(None, prefs_enabled=False)
-    assert not mcp_registry.union_into_session_enabled()
+    assert not mcp_registry.global_mcp_prefs_enabled()
     assert len(mcp_registry.all_ids()) == 0
 
 

@@ -7,3 +7,32 @@ from pathlib import Path
 _ROOT = Path(__file__).resolve().parents[1]
 if str(_ROOT) not in sys.path:
     sys.path.insert(0, str(_ROOT))
+
+import pytest
+
+
+@pytest.fixture(autouse=True)
+def _isolate_os_clipboard(request, monkeypatch):
+    """Never let a test read or write the developer's real OS clipboard.
+
+    ``tests/test_clipboard_io.py`` exercises the platform backends with a mocked
+    ``subprocess.run`` and is left alone.
+    """
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_clipboard_io":
+        yield
+        return
+    from agentlib import clipboard_io
+
+    box = {"text": ""}
+
+    def _read() -> str:
+        return box["text"]
+
+    def _write(text: str) -> None:
+        box["text"] = text
+
+    for name in ("_darwin_clipboard_read", "_windows_clipboard_read", "_linux_clipboard_read"):
+        monkeypatch.setattr(clipboard_io, name, _read)
+    for name in ("_darwin_clipboard_write", "_windows_clipboard_write", "_linux_clipboard_write"):
+        monkeypatch.setattr(clipboard_io, name, _write)
+    yield

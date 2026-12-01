@@ -580,7 +580,9 @@ def run_agent_conversation_turn(
             if tool_transport and tool_transport[0] == tool:
                 transport_tag = f" {tool_transport_label(tool, tool_transport[1])}"
             elif tool_transport:
-                transport_tag = f" [{tool_transport[1]}]"
+                transport_tag = f" [{tool_transport[1]}] {tool}"
+            else:
+                transport_tag = f": {tool}"
             if verbose >= 1:
                 if skipped_duplicate:
                     sink_emit({"type": "output", "text": f"[*] Skipping duplicate tool: {tool} (same logical parameters as earlier)"})

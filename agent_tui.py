@@ -601,6 +601,8 @@ class AgentTuiApp(App[None]):
         self._active_lane = 0
         self._sessions: List = []
         self._embed_app = None
+        # "[mcp] …" status lines that arrived before the lane logs were mounted.
+        self._pending_mcp_notices: List[str] = []
 
         self._chat_live_buf: Dict[int, str] = {}
         self._chat_stream_open: Dict[int, bool] = {}
@@ -708,6 +710,7 @@ class AgentTuiApp(App[None]):
                     verbose=int(self._verbose),
                     primary_profile=prof,
                     app=None,
+                    mcp_notify=self._mcp_notice,
                     **py_kw,
                 )
                 self._embed_app = app
@@ -742,6 +745,9 @@ class AgentTuiApp(App[None]):
             )
             chat.write(Text.from_markup(hint))
 
+        pending, self._pending_mcp_notices = self._pending_mcp_notices, []
+        for msg in pending:
+            self._write_mcp_notice(msg)
         self._hydrate_startup_prompt_history_from_disk()
         self._sync_prompt_enabled()
         for i in range(self._n):
@@ -789,6 +795,9 @@ class AgentTuiApp(App[None]):
 
     def exit(self, result=None, return_code: int = 0, message=None) -> None:
         self._flush_disk_repl_history()
+        if self._embed_app is not None:
+            # The UI is going away: late MCP status lines go back to stderr.
+            self._embed_app.set_mcp_notifier(None)
         super().exit(result, return_code=return_code, message=message)
 
     def action_interrupt_prompt(self) -> None:
@@ -1953,6 +1962,21 @@ class AgentTuiApp(App[None]):
             measuring=self._active_lane in self._busy_lanes
             and self._active_lane not in self._lane_gen_tok_s
         )
+
+    def _write_mcp_notice(self, text: str) -> None:
+        """UI thread: show an MCP status line in the focused lane's transcript."""
+        if not self._chat_logs:
+            self._pending_mcp_notices.append(text)
+            return
+        lane = min(max(self._active_lane, 0), len(self._chat_logs) - 1)
+        self._feedback_chat(lane, f"[dim]{escape(text)}[/dim]")
+
+    def _mcp_notice(self, text: str) -> None:
+        """``AgentApp`` MCP notifier: called from the UI thread, a lane worker, or the resync thread."""
+        if threading.get_ident() == self._thread_id:
+            self._write_mcp_notice(text)
+            return
+        self.call_from_thread(self._write_mcp_notice, text)
 
     def _feedback_chat(self, lane: int, markup: str) -> None:
         """Transient slash / REPL command text in the chat log (same band as ``/show`` via sink)."""

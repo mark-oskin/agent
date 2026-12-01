@@ -234,7 +234,7 @@ def test_register_repl_post_load_empty_without_multilane(code_ext):
         python_fork_background_agent = None
         python_delegate_line = None
 
-        def _repl_register_extension_command(self, key, handler):
+        def _repl_register_extension_command(self, key, handler, *, complete=None):
             self._cmd = (key, handler)
 
     s = S()
@@ -249,7 +249,7 @@ def test_register_repl_post_load_fork_lines_when_multilane(code_ext):
         python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
         python_delegate_line = staticmethod(lambda *_a, **_k: {"type": "turn", "answer": ""})
 
-        def _repl_register_extension_command(self, key, handler):
+        def _repl_register_extension_command(self, key, handler, *, complete=None):
             pass
 
     s = S()
@@ -265,7 +265,7 @@ def test_register_repl_single_lane_skips_fork_lines_even_when_multilane(code_ext
         python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
         python_delegate_line = staticmethod(lambda *_a, **_k: {"type": "turn", "answer": ""})
 
-        def _repl_register_extension_command(self, key, handler):
+        def _repl_register_extension_command(self, key, handler, *, complete=None):
             pass
 
     s = S()

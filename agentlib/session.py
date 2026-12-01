@@ -138,7 +138,7 @@ class AgentSession:
         system_prompt_override: Optional[str],
         system_prompt_path: Optional[str],
         session_prompt_template: Optional[str],
-        # injected helpers / callbacks (from agent.py)
+        # injected helpers / callbacks (wired by AgentApp.build_session)
         agent_progress: Callable[[str], None],
         fetch_ollama_local_model_names: Callable[[], list[str]],
         format_last_ollama_usage_for_repl: Callable[[], str],
@@ -599,6 +599,23 @@ class AgentSession:
         self.enabled_tools.update(ids)
         return len(self._mcp_session_enabled_tool_ids()) - before
 
+    def mcp_reconcile_tools(self, *, removed: AbstractSet[str], added: AbstractSet[str]) -> None:
+        """Called by ``AgentApp`` after an MCP (re)connect changed the discovered tool ids.
+
+        Ids that no longer exist are dropped. Newly discovered ids are enabled unless this
+        session opted out or is settings-locked; ids the user disabled individually stay off.
+        May run on the MCP resync thread, so ``enabled_tools`` is replaced, never mutated in place.
+        """
+        cur = set(self.enabled_tools) - set(removed)
+        if (
+            added
+            and not self.settings_locked
+            and not self.mcp_tools_opt_out
+            and self.settings.get_bool(("agent", "mcp_enabled"), False)
+        ):
+            cur |= set(added)
+        self.enabled_tools = cur
+
     def mcp_session_enable_tools(self) -> int:
         """Re-enable MCP tools for this session (all currently discovered ids)."""
         self.mcp_tools_opt_out = False
@@ -613,9 +630,8 @@ class AgentSession:
         self.enabled_tools -= removed
         return len(removed)
 
-    def _mcp_refresh_connections(
-        self, *, connected_msg: str = "[mcp] Connections refreshed.", announce: bool = True
-    ) -> None:
+    def _mcp_refresh_connections(self, *, announce: bool = True) -> None:
+        """Apply the current MCP prefs: background reconnect when enabled, immediate teardown when disabled."""
         host = getattr(self, "_host_app", None)
         if host is None:
             sink_print_compat("[mcp] Host app not linked — restart the REPL to reconnect MCP.")
@@ -630,14 +646,11 @@ class AgentSession:
                         "Run `/mcp status` when you want to see tools and errors."
                     )
                 return
-            connected = host.sync_mcp()
-            if connected:
-                sink_print_compat(connected_msg)
-            else:
-                sink_print_compat(
-                    "[mcp] MCP is disabled (agent.mcp_enabled=false); servers were not started. "
-                    "Run /mcp enable to connect and discover tools."
-                )
+            host.sync_mcp()
+            sink_print_compat(
+                "[mcp] MCP is disabled (agent.mcp_enabled=false); servers were not started. "
+                "Run /mcp enable to connect and discover tools."
+            )
         except Exception as e:
             sink_print_compat(f"[mcp] refresh failed: {type(e).__name__}: {e}")
 

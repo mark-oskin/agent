@@ -357,14 +357,25 @@ def test_prefer_display_answer_uses_markdown_block():
     assert "\\n" not in out or out.count("\n") > 2
 
 
-def test_answer_looks_like_garbled_debug2_final():
+def test_answer_looks_like_garbled_tool_output_samples():
+    """Inline samples of the broken JSON/code fragments weak models emit as an "answer"."""
     from agentlib.tools.python_validate import answer_looks_like_garbled_tool_output
-    import json
-    from pathlib import Path
 
-    path = Path(PROJECT_DIR) / "debug2.log"
-    raw = json.loads(path.read_text(encoding="utf-8"))["messages"][3]["content"]
-    assert answer_looks_like_garbled_tool_output(raw)
+    garbled = [
+        # Literal \\n escapes, no real newlines: truncated JSON string body holding code.
+        "import sys\\nprint('ok')\\nif __name__ == '__main__':\\n    main()",
+        # Stray brace + closing paren fragment.
+        "{'code')",
+        # Tail of a JSON string body.
+        'print(\'done\')"\\n}',
+        # Escaped newline followed by an indented Python keyword.
+        "try:\n    run()\\n    except Exception:\n    pass",
+    ]
+    for sample in garbled:
+        assert answer_looks_like_garbled_tool_output(sample), sample
+
+    for ok in ("", "The answer is 4.", "Here is the script:\n\nimport sys\nprint('ok')\n"):
+        assert not answer_looks_like_garbled_tool_output(ok), ok
 
 
 def test_parse_use_git_top_level_op_and_worktree():

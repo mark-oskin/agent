@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import AbstractSet, Callable, FrozenSet, Optional, Tuple
 
@@ -13,36 +14,37 @@ from agentlib.tools.python_validate import (
     call_python_code_rejected_reason,
 )
 
-_PARSE_RECOVERY_NOTE: Optional[str] = None
-_LAST_TOOL_TRANSPORT: Optional[Tuple[str, str]] = None  # (tool_id, "native"|"json")
+# Per-turn scratch state. ContextVars (not module globals) so concurrent agent turns on
+# different threads (agent_tui lanes, embedders) cannot read each other's values.
+_PARSE_RECOVERY_NOTE: ContextVar[Optional[str]] = ContextVar("_agent_json_parse_note", default=None)
+# (tool_id, "native"|"json")
+_LAST_TOOL_TRANSPORT: ContextVar[Optional[Tuple[str, str]]] = ContextVar(
+    "_agent_json_tool_transport", default=None
+)
 
 
 def consume_last_json_parse_note() -> Optional[str]:
     """Return and clear the last JSON parse recovery/diagnostic message, if any."""
-    global _PARSE_RECOVERY_NOTE
-    n = _PARSE_RECOVERY_NOTE
-    _PARSE_RECOVERY_NOTE = None
+    n = _PARSE_RECOVERY_NOTE.get()
+    _PARSE_RECOVERY_NOTE.set(None)
     return n
 
 
 def _record_parse_recovery(note: str) -> None:
-    global _PARSE_RECOVERY_NOTE
-    _PARSE_RECOVERY_NOTE = note
+    _PARSE_RECOVERY_NOTE.set(note)
 
 
 def consume_last_tool_transport() -> Optional[Tuple[str, str]]:
     """Return and clear (tool_id, transport) from the last ``message_to_agent_json_text`` call."""
-    global _LAST_TOOL_TRANSPORT
-    n = _LAST_TOOL_TRANSPORT
-    _LAST_TOOL_TRANSPORT = None
+    n = _LAST_TOOL_TRANSPORT.get()
+    _LAST_TOOL_TRANSPORT.set(None)
     return n
 
 
 def _record_tool_transport(tool_id: str, transport: str) -> None:
-    global _LAST_TOOL_TRANSPORT
     tid = (tool_id or "").strip() or "?"
     kind = (transport or "json").strip().lower()
-    _LAST_TOOL_TRANSPORT = (tid, "native" if kind == "native" else "json")
+    _LAST_TOOL_TRANSPORT.set((tid, "native" if kind == "native" else "json"))
 
 
 def _maybe_record_json_tool_transport(raw: str, deps: AgentJsonDeps) -> None:
@@ -663,8 +665,7 @@ def message_to_agent_json_text(
     msg: dict, enabled_tools: Optional[AbstractSet[str]], deps: AgentJsonDeps
 ) -> str:
     """Build a JSON string for parse_agent_json from an Ollama chat message."""
-    global _LAST_TOOL_TRANSPORT
-    _LAST_TOOL_TRANSPORT = None
+    _LAST_TOOL_TRANSPORT.set(None)
     # Prefer structured native tool_calls when present (works even if content is noise).
     from_tools = tool_calls_to_agent_json_text(msg.get("tool_calls"), enabled_tools, deps)
     if from_tools:
@@ -1019,8 +1020,7 @@ def normalize_agent_dict(d: dict, deps: AgentJsonDeps) -> dict:
 
 def parse_agent_json(resp_text, deps: AgentJsonDeps) -> dict:
     """Parse model output into a dict. Handles markdown fences, partial JSON, and plain text."""
-    global _PARSE_RECOVERY_NOTE
-    _PARSE_RECOVERY_NOTE = None
+    _PARSE_RECOVERY_NOTE.set(None)
     if resp_text is None or (isinstance(resp_text, str) and not resp_text.strip()):
         return {"action": "answer", "answer": "No response from model."}
     text = resp_text.strip().lstrip("\ufeff")

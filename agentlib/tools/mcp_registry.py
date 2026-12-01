@@ -1,4 +1,4 @@
-"""Runtime registry for MCP-derived tool ids (populated by AgentApp.sync_mcp / schedule_mcp_resync)."""
+"""Runtime registry for MCP-derived tool ids (populated by ``AgentApp._mcp_apply``; process-wide, one live cluster)."""
 
 from __future__ import annotations
 
@@ -50,11 +50,6 @@ def all_ids() -> FrozenSet[str]:
 def global_mcp_prefs_enabled() -> bool:
     """True when the last ``install()`` had MCP enabled in prefs (servers may be connected)."""
     return _UNION_ENABLED
-
-
-def union_into_session_enabled() -> bool:
-    """Deprecated alias for :func:`global_mcp_prefs_enabled` (name was misleading)."""
-    return global_mcp_prefs_enabled()
 
 
 def prompt_doc(tool_id: str) -> str:

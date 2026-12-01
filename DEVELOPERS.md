@@ -11,15 +11,44 @@ If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and th
 At a high level the agent runs a loop:
 
 1. Build a **system instruction** (base prompt template + optional active skill prompt + runner/tool policy text).
-2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents).
-3. Parse the assistant content as **agent JSON** with `action: "tool_call" | "answer"`.
-4. If a tool is requested, run it, append the tool result back into the message list, and continue.
+2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents). With the default `agent.tool_call_mode: native`, tool schemas go in the request's `tools` field; in `json` mode (and as an automatic fallback when a native reply is unusable) the request uses `format: json`.
+3. Normalize the reply — native `tool_calls` or JSON-in-content — into one **agent dict** with `action: "tool_call" | "answer" | "error"` (`agentlib/agent_json.py`).
+4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (web verification, refusal-despite-tools, deliverable read-back) that can push the model back into the loop.
 
-The main turn loop is implemented in:
+The main pieces:
 
-- **`agentlib/runtime/turn.py`** — `run_agent_conversation_turn(...)` (orchestrates steps, tool execution, budgets).
-- **`agentlib/app.py`** — `AgentApp` wires `ConversationTurnDeps` (includes `call_ollama_chat`, registry, paths).
+- **`agentlib/runtime/turn.py`** — `run_agent_conversation_turn(...)` (orchestrates steps, tool execution, budgets, answer gates).
+- **`agentlib/runtime/deps.py`** — `ConversationTurnDeps`, the bundle of callables the loop needs.
+- **`agentlib/app.py`** — `AgentApp`, the composition root: settings/prefs, tool registry, MCP, `conversation_turn_deps()`, and `build_session()`.
 - **`agentlib/llm/calls.py`** — `call_ollama_chat(...)` and related HTTP for Ollama / hosted profiles.
+- **`agentlib/sink.py`** — all user-visible output goes through `sink_emit` / `sink_print_compat` (typed `emit` events for the TUI/embedders, stdout/stderr otherwise). Do not `print()` from library code.
+
+### Entry points and session wiring
+
+There is **one** CLI path and **one** place that wires a session:
+
+- **`agentlib.app.main(argv, app=...)`** is the CLI (`agent.py` and the `agent` console script). `AgentApp.run(argv)` just delegates to it. With a question it runs a one-shot turn; without one it calls `AgentApp.run_interactive`.
+- **`AgentApp.build_session(...)`** constructs every `AgentSession` — for the stdin REPL (`run_interactive`), for embedding and TUI lanes (`agentlib.embedding.build_embedded_session`), and for tests (`tests/harness.py::build_test_session`). Callers pass session *state* (tools, profiles, templates, dirs); extra keyword arguments override individual `AgentSession` wiring arguments (host hooks such as `python_fork_agent`, or stubs in tests). When `AgentSession.__init__` gains a dependency, add it there only.
+- **`AgentApp.load_session_defaults()`** loads prefs, reloads plugin toolsets (so a `tools_dir` override applies) and calls `ensure_mcp()`.
+- **`AgentApp.resolve_session_prompt()`** picks a new session's starting system prompt (explicit prefs prompt, else `--prompt-template`, else the default template). The stdin REPL and embedded/TUI sessions both use it, so every front end starts on the same prompt.
+- Shared helpers that used to be copied per caller are `AgentApp` methods: `hosted_review_ready`, `build_agent_system_message`, `prepare_agent_turn_messages`, `while_condition_judge`, `describe_llm_profile_short`, `format_session_*_line`.
+
+### MCP lifecycle
+
+One `McpCluster` (live connections) per `AgentApp`; discovered tool ids are published process-wide in `agentlib/tools/mcp_registry.py`. All connects go through `AgentApp._mcp_apply`, which builds the new cluster, swaps it in, then closes the old one, under a module-level lock. Entry points:
+
+- `ensure_mcp()` — blocking; a no-op when `agent.mcp_enabled` / `agent.mcp_servers` are unchanged since the last sync. Called for every new session (startup, TUI lanes, `/fork`), so creating a session never restarts running servers.
+- `sync_mcp()` — blocking; always reconnects.
+- `schedule_mcp_resync()` — background thread; always reconnects (used by `/mcp …` and `/set tools reload`). Rapid calls coalesce via a ticket: only the latest applies.
+- `shutdown_mcp()` — closes everything; registered with `atexit` once a cluster exists so stdio subprocesses do not outlive the agent.
+
+After each swap the app reconciles every live session it built (`AgentSession.mcp_reconcile_tools`): vanished `mcp_*` ids are removed, newly discovered ones enabled unless the session opted out or is locked. Status lines go through `AgentApp._mcp_report` — stderr by default, or a host callback installed with `set_mcp_notifier` (`build_embedded_session(mcp_notify=...)`; `agent_tui` writes them to the focused lane's transcript). Never `print` from MCP code paths.
+
+`agent --help` does not start MCP servers. Tests: `tests/test_mcp_lifecycle.py`.
+
+### Concurrency
+
+`agent_tui.py` runs each lane's turn on its own thread against one shared `AgentApp`. Per-turn scratch state must therefore be a **`ContextVar`** (a new thread starts with a fresh context), never a module global: see the emit sink and draft buffers in `agentlib/sink.py`, the "answer streamed" flag in `agentlib/llm/streaming.py`, the last raw Ollama message in `agentlib/llm/calls.py`, and the parse note / tool transport in `agentlib/agent_json.py` (`tests/test_turn_state_isolation.py`). Deliberately process-wide: settings, the tool and MCP registries, the Playwright browser in `tools/web.py`, the `--debug_log` path, and `AgentApp._last_ollama_usage` (so `/usage` reports the most recent call from any lane).
 
 ## Data directories
 
@@ -27,11 +56,11 @@ The main turn loop is implemented in:
 
 - Stored as JSON in `prompt_templates/`
 - Selected by `--prompt-template` or `/settings prompt_template ...`
-- Resolved and loaded via helpers used from `agentlib/app.py` (search `_resolved_prompt_templates_dir`, `_load_prompt_templates_from_dir`).
+- Directory resolution: `AgentApp.resolved_prompt_templates_dir`; loading/merging: `agentlib/prompt_templates_io.py`; name → text: `prompts.resolve_prompt_template_text`.
 
 ### Skills
 
-Skills are JSON files under `skills/` (or prefs `agent.skills_dir` / legacy top-level `skills_dir`; see [Configuration & environment](environment.md)).
+Skills are JSON files under `skills/` (or prefs `agent.skills_dir` / legacy top-level `skills_dir`; see [Configuration & environment](docs/environment.md)).
 
 Each skill can define:
 
@@ -40,7 +69,7 @@ Each skill can define:
 - `prompt`: extra instructions injected into the system prompt
 - `workflow`: optional multi-step plan execution (`max_steps`, planner prompt, step prompt)
 
-Key loaders / matchers live alongside the session / app (search `_load_skills_from_dir`, `_match_skill_detail`, `_ml_select_skill_id` for `/skill auto`).
+Code lives in **`agentlib/skills/`**: `loader.load_skills_from_dir`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The session runs them in `AgentSession._run_with_selected_skill`.
 
 ## Tools
 
@@ -60,7 +89,7 @@ The model can only call tools in the **effective tool allowlist** for that turn 
 
 ### Plugin toolsets
 
-Plugin toolsets live in `tools/*.py` by default (or prefs `agent.tools_dir` / legacy top-level `tools_dir`; see [Configuration & environment](environment.md)).
+Plugin toolsets live in `tools/*.py` by default (or prefs `agent.tools_dir` / legacy top-level `tools_dir`; see [Configuration & environment](docs/environment.md)).
 
 Each plugin module exports:
 
@@ -89,7 +118,7 @@ Loading and routing:
 
 ## REPL commands
 
-The interactive loop is **`agentlib.repl.loop.run_interactive_repl_loop`**, which drives **`agentlib.session.Session`** (`execute_line`, slash dispatch, context save/load hooks).
+The interactive loop is **`agentlib.repl.loop.run_interactive_repl_loop`**, which drives **`agentlib.session.AgentSession`** (`execute_line`, slash dispatch, context save/load hooks).
 
 When adding or modifying commands:
 
@@ -123,9 +152,12 @@ Transcript load/save JSON helpers: **`agentlib/context/io.py`** (`load_context_m
 
 ## Packaging / install
 
-The project defines a console script entry point in `pyproject.toml`:
+The project defines console script entry points in `pyproject.toml`:
 
 - `agent = "agent:main"`
+- `agent_tui = "agent_tui:main"` (needs the `tui` extra)
+
+`agent.py` / `agent_tui.py` call `_bootstrap.ensure_runtime` first so they re-exec under the project venv when run from another directory; `_bootstrap` must not import `agentlib`.
 
 So users can do:
 
@@ -137,7 +169,8 @@ agent --help
 ## Making changes safely (checklist)
 
 - Update or add tests
-- Run `uv run pytest`
+- Run `uv run pytest` (some TUI tests need `uv sync --extra tui`)
+- Tests must not touch the real machine: `tests/conftest.py` replaces the OS clipboard backends with an in-memory fake, and `tests/harness.py::build_test_app` ignores `~/.agent.json`. Never delete `agentlib` modules from `sys.modules` inside a test (use a subprocess) — later tests would import second copies and monkeypatches would silently miss.
 - Update docs:
   - `README.md` (user-facing)
   - `docs/` pages when behavior is user-visible (see `docs/index.md`)

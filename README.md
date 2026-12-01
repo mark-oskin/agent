@@ -86,8 +86,9 @@ When this package is published to an index, you will also be able to run `uv too
 | `--config <file>` | Use this JSON file instead of `~/.agent.json` |
 | `--model` / `--model=<name>` | Set primary model for this process (`OLLAMA_MODEL` for Ollama, or hosted model id if primary is hosted) |
 | `--list-tools` | Print **core** tools, ids, and on/off for this session, then exit (for plugin toolsets, use `/settings tools` in the REPL) |
-| `-enable-tool <id>` / `-disable-tool <id>` | Toggle tools for this run (repeatable) |
-| `-verbose` [0\|1\|2] | `0` default; `1` logs tool use; `2` also streams raw model JSON (local Ollama) |
+| `--enable-tool <id>` / `--disable-tool <id>` | Toggle tools for this run (repeatable) |
+| `--verbose` [0\|1\|2\|3] | `0` default; `1` logs tool use; `2` also streams raw model JSON (local Ollama); `3` also prints the full prompts sent to the model. Bare `--verbose` means `2` |
+| `--debug_log <file>` | Append full LLM request payloads to a file instead of the console |
 | `--prompt-template <name>` | Use a named prompt template for this run |
 | `--load-context <file>` | Load session JSON; **requires** a question on the same command line |
 | `--save-context <file>` | After the run, write the context bundle to this file |
@@ -227,7 +228,7 @@ Aliases exist for natural phrasing (e.g. “web search” → `search_web`); the
 
 **REPL:** `/set tools` lists core tools and **plugin** toolsets. `/set tools <tool or toolset> enable|disable` toggles them; `/set enable` / `/set disable` are for session features (second opinion, streaming, verbose).
 
-**CLI:** `-enable-tool` / `-disable-tool` (same ids).
+**CLI:** `--enable-tool` / `--disable-tool` (same ids).
 
 ### Plugin toolsets (optional)
 

@@ -1,8 +1,8 @@
 """
-agentlib: internal library modules for agent.py
+agentlib: the agent implementation behind the ``agent`` CLI and ``agent_tui``.
 
-This package is intentionally small and dependency-free. It holds settings and
-configuration parsing so agent.py can focus on the runtime agent behavior.
+``agentlib.app`` is the composition root (``AgentApp``, ``main``); the names exported
+here are the embedding API (see ``DEVELOPERS.md``).
 """
 
 from .settings import AgentSettings

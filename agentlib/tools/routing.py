@@ -216,7 +216,7 @@ def format_settings_tools_list(enabled_tools: AbstractSet[str]) -> str:
     mcp_ids = sorted(mcp_registry.all_ids())
     if mcp_ids:
         lines.append("")
-        lines.append("MCP tools (this process; enable per session with /mcp session on):")
+        lines.append("MCP tools (this process; on by default per session, /mcp session off to opt out):")
         for tid in mcp_ids:
             on = "on" if tid in enabled_tools else "off"
             lines.append(f"  [{on}] {tid}")
@@ -273,8 +273,8 @@ def effective_enabled_tools_for_turn(
     active_ts = route_active_toolsets_for_request(user_query, enabled_toolsets)
     for ts in active_ts:
         base.update(plugin_tools_for_toolset(ts))
-    # MCP tools are per-session via ``enabled_tools`` (not auto-unioned). Global ``agent.mcp_enabled``
-    # only starts shared subprocesses; each session opts in with ``/mcp session on`` or ``/set tools``.
+    # MCP tools are per-session via ``enabled_tools``: sessions seed discovered ids by default
+    # (``AgentSession.seed_mcp_tools_if_connected``) and can opt out with ``/mcp session off``.
     base = base & set(all_known_tools())
     return frozenset(base)
 

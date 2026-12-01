@@ -31,7 +31,7 @@ You can still edit JSON by hand or use **`/set agent set mcp_servers '…'`** if
 
 ### REPL resync behavior
 
-After **`/mcp`**, **`/set agent …`** (when keys include **`mcp_enabled`** or **`mcp_servers`**), or **`/set tools reload`**, MCP reconnect is **scheduled in the background** when MCP is enabled so the **`>`** prompt returns immediately. Watch **`stderr`** for **`[mcp] Background reconnect complete…`** lines, or run **`/mcp status`** for tool counts and last connection errors.
+After **`/mcp`**, **`/set agent …`** (when keys include **`mcp_enabled`** or **`mcp_servers`**), or **`/set tools reload`**, MCP reconnect is **scheduled in the background** when MCP is enabled so the **`>`** prompt returns immediately. Watch for **`[mcp] Background reconnect complete…`** lines (**`stderr`** in the CLI, the transcript in **`agent_tui`**), or run **`/mcp status`** for tool counts and last connection errors.
 
 Server entry shape (what **`/mcp add`** writes, plus optional fields you can add in JSON):
 

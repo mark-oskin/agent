@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+from contextvars import ContextVar
 from typing import AbstractSet, Callable, Optional, Tuple
 
 import requests
@@ -24,20 +25,20 @@ _NATIVE_JSON_FALLBACK_WARNING = (
 
 DEFAULT_TOOL_CALL_MODE = "native"
 
-_LAST_OLLAMA_RAW_MESSAGE: Optional[dict] = None
+# Per-turn scratch state: a ContextVar so concurrent turns on different threads
+# (agent_tui lanes, embedders) cannot pick up each other's raw message.
+_LAST_OLLAMA_RAW_MESSAGE: ContextVar[Optional[dict]] = ContextVar("_last_ollama_raw_message", default=None)
 
 
 def consume_last_ollama_raw_message() -> Optional[dict]:
     """Return and clear the last Ollama ``message`` dict from an agent chat call."""
-    global _LAST_OLLAMA_RAW_MESSAGE
-    msg = _LAST_OLLAMA_RAW_MESSAGE
-    _LAST_OLLAMA_RAW_MESSAGE = None
+    msg = _LAST_OLLAMA_RAW_MESSAGE.get()
+    _LAST_OLLAMA_RAW_MESSAGE.set(None)
     return msg if isinstance(msg, dict) else None
 
 
 def _stash_ollama_raw_message(msg: object) -> None:
-    global _LAST_OLLAMA_RAW_MESSAGE
-    _LAST_OLLAMA_RAW_MESSAGE = msg if isinstance(msg, dict) else None
+    _LAST_OLLAMA_RAW_MESSAGE.set(msg if isinstance(msg, dict) else None)
 
 
 def normalize_tool_call_mode(mode: object) -> str:

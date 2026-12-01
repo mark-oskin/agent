@@ -21,12 +21,13 @@ warnings.filterwarnings(
     module=r"urllib3(\..*)?",
 )
 
+import atexit
 import datetime
 import json
 import os
 import sys
-import platform
 import threading
+import weakref
 from dataclasses import dataclass, field, replace
 from typing import AbstractSet, Callable, Optional
 
@@ -66,7 +67,7 @@ from agentlib.llm.second_opinion import (
 from agentlib.prefs import bootstrap as prefs_bootstrap
 from agentlib.repl.io import repl_buffered_line_max_bytes
 from agentlib.repl.loop import run_interactive_repl_loop
-from agentlib.repl.while_cmd import call_while_condition_judge, parse_while_repl_tokens, parse_while_judge_bit
+from agentlib.repl.while_cmd import call_while_condition_judge, parse_while_repl_tokens
 from agentlib.runtime import ConversationTurnDeps, run_agent_conversation_turn
 from agentlib.sink import sink_emit
 from agentlib.skills.loader import load_skills_from_dir
@@ -79,8 +80,11 @@ from agentlib.tools.registry import ToolRegistry
 from agentlib.tools.routing import preferred_web_search_tool
 from agentlib.tools.websearch import search_backend_banner_line, search_web_effective_max_results
 
-# Serialize background MCP reconnects (avoid storing a Lock on AgentApp — deepcopy used in tests).
-_MCP_RESYNC_LOCK = threading.Lock()
+# MCP locks live at module level, not on AgentApp (tests deepcopy the app; locks cannot be copied).
+# _MCP_LOCK serializes connect/swap/teardown; _MCP_TICKET_LOCK guards the resync ticket counter
+# and is never held across a (slow) server handshake.
+_MCP_LOCK = threading.RLock()
+_MCP_TICKET_LOCK = threading.Lock()
 
 
 @dataclass
@@ -95,6 +99,13 @@ class AgentApp:
     _chars_per_token_estimator: CharsPerTokenEstimator = field(default_factory=CharsPerTokenEstimator)
     _mcp_cluster: Optional[object] = field(default=None, repr=False)
     _mcp_resync_ticket: int = field(default=0, repr=False, init=False)
+    # Fingerprint of the MCP prefs the live cluster was built from (None = never synced).
+    _mcp_synced_key: Optional[str] = field(default=None, repr=False, init=False)
+    _mcp_atexit_registered: bool = field(default=False, repr=False, init=False)
+    # Host UI hook for "[mcp] …" status lines (see set_mcp_notifier); None = print to stderr.
+    _mcp_notify: Optional[Callable[[str], None]] = field(default=None, repr=False, init=False)
+    # weakref.ref to every AgentSession built by build_session (MCP tool reconciliation).
+    _session_refs: list = field(default_factory=list, repr=False, init=False)
 
     # --- directories / defaults ---
 
@@ -258,107 +269,173 @@ class AgentApp:
             register_tool_aliases=self.registry.register_aliases,
         )
 
-    def sync_mcp(self) -> bool:
-        """(Re)connect MCP servers from prefs and refresh mcp_registry tool ids.
+    # --- MCP lifecycle ---
+    #
+    # One shared ``McpCluster`` per app. Every (re)connect goes through ``_mcp_apply``:
+    # build the new cluster first, swap it in, then close the old one, all under
+    # ``_MCP_LOCK``. Entry points differ only in *when* they run it:
+    #   ensure_mcp()           blocking, no-op when prefs match the live cluster (startup, new sessions)
+    #   sync_mcp()             blocking, always reconnects
+    #   schedule_mcp_resync()  background thread, always reconnects (REPL ``/mcp …``)
 
-        Returns False when ``agent.mcp_enabled`` is false (no subprocesses started).
+    def _mcp_config_key(self) -> str:
+        """Fingerprint of the prefs that determine MCP connections."""
+        enabled = bool(self.settings_get_bool(("agent", "mcp_enabled"), False))
+        servers = self.settings.get(("agent", "mcp_servers")) if enabled else None
+        return json.dumps([enabled, servers], sort_keys=True, default=str)
+
+    def _mcp_next_ticket(self) -> int:
+        with _MCP_TICKET_LOCK:
+            self._mcp_resync_ticket += 1
+            return self._mcp_resync_ticket
+
+    def set_mcp_notifier(self, notify: Optional[Callable[[str], None]]) -> None:
+        """Route ``[mcp] …`` status lines to ``notify(text)`` instead of stderr.
+
+        Reconnects run on a background thread, so full-screen hosts (``agent_tui``) must
+        install a notifier rather than let them print over the UI. ``notify`` may be called
+        from any thread. Pass ``None`` to restore stderr.
         """
-        from agentlib.mcp.cluster import McpCluster
-        from agentlib.tools import mcp_registry
+        self._mcp_notify = notify
 
-        self._cached_turn_deps = None
-        prev = getattr(self, "_mcp_cluster", None)
-        if prev is not None:
+    def _mcp_report(self, msg: str) -> None:
+        text = f"[mcp] {msg}"
+        notify = self._mcp_notify
+        if notify is not None:
             try:
-                prev.disconnect_all()
+                notify(text)
+                return
             except Exception:
                 pass
-            self._mcp_cluster = None
+        print(text, file=sys.stderr, flush=True)
 
-        if not self.settings_get_bool(("agent", "mcp_enabled"), False):
-            mcp_registry.install(None, prefs_enabled=False)
-            return False
+    def _live_sessions(self) -> list:
+        live = [(r, r()) for r in self._session_refs]
+        self._session_refs = [r for r, sess in live if sess is not None]
+        return [sess for _r, sess in live if sess is not None]
 
-        cluster = McpCluster.build_from_settings(self.settings)
-        self._mcp_cluster = cluster
-        mcp_registry.install(cluster, prefs_enabled=True)
-        for err in cluster.connect_errors:
-            print(f"[mcp] {err}", file=sys.stderr)
-        return True
+    def _mcp_reconcile_sessions(self, before: AbstractSet[str], after: AbstractSet[str]) -> None:
+        """After a (re)connect, drop vanished ``mcp_*`` ids from every session and seed new ones."""
+        removed = frozenset(before) - frozenset(after)
+        added = frozenset(after) - frozenset(before)
+        if not removed and not added:
+            return
+        for sess in self._live_sessions():
+            try:
+                sess.mcp_reconcile_tools(removed=removed, added=added)
+            except Exception:
+                pass
 
-    def schedule_mcp_resync(self) -> None:
-        """Reconnect MCP servers without blocking the caller (REPL-friendly).
+    def _mcp_apply(self, ticket: int, *, announce: bool = False) -> bool:
+        """Connect per current prefs and swap the live cluster. Returns True when MCP is enabled.
 
-        Builds the new cluster before tearing down the previous one so existing MCP
-        tools stay available while a slow server handshakes. Coalesces rapid
-        ``/mcp`` changes via a monotonic ticket so only the latest resync applies.
+        A newer ticket supersedes this one (rapid ``/mcp`` edits coalesce to the latest).
         """
         from agentlib.mcp.cluster import McpCluster
         from agentlib.tools import mcp_registry
 
-        self._mcp_resync_ticket += 1
-        ticket = self._mcp_resync_ticket
-
-        def worker() -> None:
-            with _MCP_RESYNC_LOCK:
-                if ticket != self._mcp_resync_ticket:
-                    return
-
-                self._cached_turn_deps = None
-
-                if not self.settings_get_bool(("agent", "mcp_enabled"), False):
-                    prev = getattr(self, "_mcp_cluster", None)
-                    self._mcp_cluster = None
-                    mcp_registry.install(None, prefs_enabled=False)
-                    if prev is not None:
-                        try:
-                            prev.disconnect_all()
-                        except Exception:
-                            pass
-                    if ticket == self._mcp_resync_ticket:
-                        print("[mcp] MCP disabled; server connections cleared.", file=sys.stderr, flush=True)
-                    return
-
+        with _MCP_LOCK:
+            if ticket != self._mcp_resync_ticket:
+                return bool(self._mcp_cluster is not None)
+            key = self._mcp_config_key()
+            enabled = bool(self.settings_get_bool(("agent", "mcp_enabled"), False))
+            cluster = None
+            if enabled:
                 try:
                     cluster = McpCluster.build_from_settings(self.settings)
                 except Exception as e:
-                    if ticket == self._mcp_resync_ticket:
-                        print(f"[mcp] MCP sync failed: {type(e).__name__}: {e}", file=sys.stderr, flush=True)
-                    return
-
+                    self._mcp_report(f"MCP sync failed: {type(e).__name__}: {e}")
+                    return True
                 if ticket != self._mcp_resync_ticket:
-                    try:
-                        cluster.disconnect_all()
-                    except Exception:
-                        pass
-                    return
+                    cluster.disconnect_all()
+                    return True
 
-                prev = getattr(self, "_mcp_cluster", None)
-                self._mcp_cluster = cluster
-                mcp_registry.install(cluster, prefs_enabled=True)
-                if prev is not None:
-                    try:
-                        prev.disconnect_all()
-                    except Exception:
-                        pass
-                for err in cluster.connect_errors:
-                    print(f"[mcp] {err}", file=sys.stderr, flush=True)
-                if ticket == self._mcp_resync_ticket:
-                    n_tools = len(mcp_registry.all_ids())
-                    if cluster.connect_errors:
-                        print(
-                            "[mcp] Background reconnect finished (some servers failed; try `/mcp status`).",
-                            file=sys.stderr,
-                            flush=True,
-                        )
-                    else:
-                        print(
-                            f"[mcp] Background reconnect complete. {n_tools} MCP tool(s) available.",
-                            file=sys.stderr,
-                            flush=True,
-                        )
+            prev = self._mcp_cluster
+            ids_before = mcp_registry.all_ids()
+            self._mcp_cluster = cluster
+            self._mcp_synced_key = key
+            self._cached_turn_deps = None
+            mcp_registry.install(cluster, prefs_enabled=enabled)
+            self._mcp_reconcile_sessions(ids_before, mcp_registry.all_ids())
+            if prev is not None:
+                try:
+                    prev.disconnect_all()
+                except Exception:
+                    pass
+            if cluster is not None and not self._mcp_atexit_registered:
+                # Stop stdio MCP subprocesses when the interpreter exits.
+                atexit.register(self.shutdown_mcp)
+                self._mcp_atexit_registered = True
 
-        threading.Thread(target=worker, daemon=True, name="mcp-resync").start()
+            if cluster is None:
+                if announce:
+                    self._mcp_report("MCP disabled; server connections cleared.")
+                return False
+            for err in cluster.connect_errors:
+                self._mcp_report(err)
+            if announce:
+                if cluster.connect_errors:
+                    self._mcp_report("Background reconnect finished (some servers failed; try `/mcp status`).")
+                else:
+                    self._mcp_report(
+                        f"Background reconnect complete. {len(mcp_registry.all_ids())} MCP tool(s) available."
+                    )
+            return True
+
+    def ensure_mcp(self) -> bool:
+        """Connect MCP servers if prefs changed since the last sync; otherwise do nothing.
+
+        Safe to call for every new session (TUI lanes, ``/fork``): it never restarts
+        servers that are already running with the current configuration. Waits for an
+        in-flight background resync. Returns False when ``agent.mcp_enabled`` is false.
+        """
+        with _MCP_LOCK:
+            if self._mcp_synced_key == self._mcp_config_key():
+                return bool(self.settings_get_bool(("agent", "mcp_enabled"), False))
+            return self._mcp_apply(self._mcp_next_ticket())
+
+    def sync_mcp(self) -> bool:
+        """Reconnect MCP servers from prefs now (blocking), even if nothing changed.
+
+        Returns False when ``agent.mcp_enabled`` is false (no subprocesses started).
+        """
+        return self._mcp_apply(self._mcp_next_ticket())
+
+    def schedule_mcp_resync(self) -> None:
+        """Reconnect MCP servers on a background thread (REPL-friendly).
+
+        Existing MCP tools stay available while a slow server handshakes; results are
+        reported on stderr as ``[mcp] …`` lines.
+        """
+        ticket = self._mcp_next_ticket()
+        threading.Thread(
+            target=lambda: self._mcp_apply(ticket, announce=True), daemon=True, name="mcp-resync"
+        ).start()
+
+    def shutdown_mcp(self) -> None:
+        """Close all MCP connections (stdio subprocesses included) and clear discovered tools."""
+        from agentlib.tools import mcp_registry
+
+        self._mcp_next_ticket()  # supersede any pending background resync
+        with _MCP_LOCK:
+            prev = self._mcp_cluster
+            self._mcp_cluster = None
+            self._mcp_synced_key = None
+            self._cached_turn_deps = None
+            if prev is not None:
+                ids_before = mcp_registry.all_ids()
+                mcp_registry.install(None, prefs_enabled=False)
+                self._mcp_reconcile_sessions(ids_before, frozenset())
+                try:
+                    prev.disconnect_all()
+                except Exception:
+                    pass
+
+    def call_mcp_tool(self, tool_id: str, params: dict) -> str:
+        cluster = self._mcp_cluster
+        if cluster is None:
+            return "MCP error: not initialized (enable agent.mcp_enabled and configure agent.mcp_servers)."
+        return cluster.invoke_composite(tool_id, params)
 
     # --- JSON parsing helpers for skills ---
 
@@ -713,12 +790,7 @@ class AgentApp:
             deliverable_followup_block=lambda p: deliverable_followup_block(p, scalar_to_str),
             answer_missing_written_body=answer_missing_written_body,
             scalar_to_str=lambda x, default="": scalar_to_str(x, default),
-            hosted_review_ready=lambda cloud, reviewer: bool(cloud and self.openai_api_key())
-            or (
-                reviewer is not None
-                and getattr(reviewer, "backend", "") == "hosted"
-                and (getattr(reviewer, "api_key", "") or "").strip()
-            ),
+            hosted_review_ready=lambda cloud, reviewer: self.hosted_review_ready(cloud, reviewer),
             second_opinion_reviewer_messages=second_opinion_reviewer_messages,
             second_opinion_result_user_message=second_opinion_result_user_message,
             call_ollama_plaintext=lambda msgs, model: self.call_ollama_plaintext(msgs, model),
@@ -810,11 +882,7 @@ class AgentApp:
                 tool_output_max=self.settings_get_int(("ollama", "tool_output_max"), 100000),
                 **kwargs,
             ),
-            call_mcp_tool=lambda tid, p: (
-                self._mcp_cluster.invoke_composite(tid, p)
-                if getattr(self, "_mcp_cluster", None) is not None
-                else "MCP error: not initialized (enable agent.mcp_enabled and configure agent.mcp_servers)."
-            ),
+            call_mcp_tool=lambda tid, p: self.call_mcp_tool(tid, p),
             ollama_tool_call_mode=self.ollama_tool_call_mode,
             show_draft_enabled=lambda: self.settings_get_bool(("agent", "show_draft"), False),
         )
@@ -1000,142 +1068,210 @@ class AgentApp:
                 pass
         self.repl_commit_readline_history(out)
 
-    # --- run modes ---
+    # --- session wiring (shared by the CLI REPL, embedding/TUI lanes, and tests) ---
 
-    def run_interactive(
+    def hosted_review_ready(self, cloud: bool, reviewer) -> bool:
+        """True when a hosted second-opinion reviewer can be called (cloud key or reviewer profile key)."""
+        if cloud and self.openai_api_key().strip():
+            return True
+        return bool(
+            reviewer is not None
+            and getattr(reviewer, "backend", "") == "hosted"
+            and (getattr(reviewer, "api_key", "") or "").strip()
+        )
+
+    @staticmethod
+    def describe_llm_profile_short(p: LlmProfile) -> str:
+        if p.backend != "hosted":
+            return "ollama"
+        key = "set" if (p.api_key or "").strip() else "missing"
+        return f"hosted {p.model!r} @ {p.base_url!r} (api_key: {key})"
+
+    def format_session_primary_llm_line(self, p: LlmProfile) -> str:
+        if p.backend == "hosted":
+            return self.describe_llm_profile_short(p)
+        om = effective_ollama_model_from_profile(p, self.ollama_model())
+        return f"ollama ({om!r})"
+
+    def format_session_reviewer_line(self, hosted: Optional[LlmProfile], ollama_model: Optional[str]) -> str:
+        if hosted is not None and hosted.backend == "hosted":
+            return self.describe_llm_profile_short(hosted)
+        return f"ollama ({(ollama_model or self.ollama_second_opinion_model())!r})"
+
+    def build_agent_system_message(
         self,
         *,
-        st: dict,
-        verbose: int,
+        today_str: str,
         second_opinion: bool,
-        cloud_ai: bool,
+        cloud: bool,
+        primary_profile=None,
+        reviewer_ollama_model: Optional[str] = None,
+        reviewer_hosted_profile: Optional[LlmProfile] = None,
+        enabled_tools: Optional[AbstractSet[str]] = None,
+        system_instruction_override: Optional[str] = None,
+        skill_suffix: Optional[str] = None,
+    ) -> str:
+        """System message for one agent turn (one-shot CLI and sessions use the same builder)."""
+        prof = primary_profile or default_primary_llm_profile()
+        return prompts.build_agent_system_message(
+            today_str=today_str,
+            second_opinion=second_opinion,
+            cloud=cloud,
+            primary_profile=prof,
+            reviewer_ollama_model=reviewer_ollama_model,
+            reviewer_hosted_profile=reviewer_hosted_profile,
+            enabled_tools=enabled_tools,
+            system_instruction_override=system_instruction_override,
+            skill_suffix=skill_suffix,
+            ollama_model=effective_ollama_model_from_profile(prof, self.ollama_model()),
+            hosted_review_ready=self.hosted_review_ready,
+            tool_policy_runner_text=self.registry.tool_policy_runner_text,
+            tool_call_mode=self.ollama_tool_call_mode(),
+        )
+
+    def prepare_agent_turn_messages(
+        self,
+        user_query: str,
+        today_str: str,
+        second_opinion: bool,
+        cloud: bool,
+        *,
+        primary_profile=None,
+        reviewer_ollama_model=None,
+        reviewer_hosted_profile=None,
+        enabled_tools=None,
+        system_instruction_override: Optional[str] = None,
+        skill_suffix: Optional[str] = None,
+        continuation: bool = False,
+    ) -> tuple:
+        """Return ``(system_message, user_content)`` for one session turn."""
+        system = self.build_agent_system_message(
+            today_str=today_str,
+            second_opinion=second_opinion,
+            cloud=cloud,
+            primary_profile=primary_profile,
+            reviewer_ollama_model=reviewer_ollama_model,
+            reviewer_hosted_profile=reviewer_hosted_profile,
+            enabled_tools=enabled_tools,
+            system_instruction_override=system_instruction_override,
+            skill_suffix=skill_suffix,
+        )
+        user = prompts.interactive_turn_user_content(user_query, continuation=continuation)
+        return system, user
+
+    def while_condition_judge(self, condition: str, messages: list, *, primary_profile, verbose: int) -> int:
+        return call_while_condition_judge(
+            condition,
+            messages,
+            primary_profile=primary_profile,
+            verbose=verbose,
+            default_primary_llm_profile=default_primary_llm_profile,
+            call_hosted_chat_plain=self.call_hosted_chat_plain,
+            call_ollama_plaintext=self.call_ollama_plaintext,
+            ollama_model=effective_ollama_model_from_profile(primary_profile, self.ollama_model()),
+            scalar_to_str_fn=scalar_to_str,
+        )
+
+    def load_session_defaults(
+        self, *, reload_plugins: bool = True, connect_mcp: bool = True
+    ) -> tuple[Optional[dict], dict]:
+        """Load prefs, apply them, (re)load plugin toolsets; return ``(raw_prefs, defaults)``.
+
+        Plugin toolsets are reloaded after prefs are applied so a ``tools_dir`` override works.
+        With ``connect_mcp``, MCP servers are connected if they are not already running with
+        the current prefs (:meth:`ensure_mcp`; never restarts healthy connections).
+        """
+        raw_prefs = self.load_prefs()
+        st = self.session_defaults_from_prefs(raw_prefs)
+        if reload_plugins:
+            try:
+                self.registry.load_plugin_toolsets(self.resolved_tools_dir(raw_prefs))
+                self.registry.register_aliases()
+            except Exception:
+                pass
+        if connect_mcp:
+            self.ensure_mcp()
+        return raw_prefs, st
+
+    def resolve_session_prompt(
+        self,
+        st: dict,
+        templates: dict,
+        template_default: str,
+        *,
+        selected: Optional[str] = None,
+    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
+        """Initial ``(system_prompt, system_prompt_path, prompt_template_name)`` for a new session.
+
+        An explicit prefs system prompt (text or path) wins. Otherwise the session starts on
+        ``selected`` (``--prompt-template``) or the default template. Used by the stdin REPL
+        and by embedded/TUI sessions so every front end starts from the same prompt.
+        """
+        system_prompt = st.get("system_prompt")
+        system_prompt_path = st.get("system_prompt_path")
+        if system_prompt is not None or system_prompt_path:
+            return system_prompt, system_prompt_path, None
+        for name in ((selected or "").strip(), (template_default or "").strip()):
+            if not name:
+                continue
+            resolved = prompts.resolve_prompt_template_text(name, templates)
+            if resolved:
+                return resolved, None, name
+        return None, None, None
+
+    def build_session(
+        self,
+        *,
+        verbose: int,
+        second_opinion_enabled: bool,
+        cloud_ai_enabled: bool,
         save_context_path: Optional[str],
         enabled_tools: AbstractSet[str],
-        prompt_template_selected: Optional[str],
-    ) -> None:
+        enabled_toolsets: AbstractSet[str],
+        primary_profile,
+        reviewer_hosted_profile,
+        reviewer_ollama_model: Optional[str],
+        skills_map: dict,
+        prompt_templates: dict,
+        prompt_template_default: str,
+        prompt_templates_dir: str,
+        skills_dir: str,
+        tools_dir: str,
+        context_cfg: Optional[dict],
+        system_prompt_override: Optional[str],
+        system_prompt_path: Optional[str],
+        session_prompt_template: Optional[str],
+        **wiring_overrides,
+    ):
         """
-        Multi-turn stdin loop when no query is given on the command line.
+        Construct an ``AgentSession`` wired to this app.
+
+        This is the single place that knows which app helpers a session needs. Callers pass
+        session *state*; ``wiring_overrides`` replaces individual ``AgentSession`` keyword
+        arguments (host hooks such as ``python_fork_agent``, or stubs in tests).
         """
         from agentlib.session import AgentSession
 
-        enabled_toolsets = st.get("enabled_toolsets") or set()
-        skills_m = st.get("skills") if isinstance(st.get("skills"), dict) else {}
-        templates = (
-            st.get("prompt_templates")
-            if isinstance(st.get("prompt_templates"), dict)
-            else prompt_templates_io.load_prompt_templates_from_dir(self.default_prompt_templates_dir())
-        )
-        template_default = (st.get("prompt_template_default") or "").strip() or "coding"
-        session_prompt_template: Optional[str] = None
-        session_system_prompt = st.get("system_prompt")
-        session_system_prompt_path = st.get("system_prompt_path")
-        if session_system_prompt is None and not session_system_prompt_path:
-            resolved = prompts.resolve_prompt_template_text(template_default, templates)
-            if resolved:
-                session_system_prompt = resolved
-                session_prompt_template = template_default
-        if prompt_template_selected:
-            session_prompt_template = prompt_template_selected or session_prompt_template
-
-        primary_profile = st.get("primary_profile") or default_primary_llm_profile()
-        reviewer_hosted_profile = st.get("reviewer_hosted_profile")
-        reviewer_ollama_model = st.get("reviewer_ollama_model")
-
-        def hosted_review_ready(cloud: bool, reviewer) -> bool:
-            if cloud and self.settings.get_str(("openai", "api_key"), "").strip():
-                return True
-            if (
-                reviewer is not None
-                and getattr(reviewer, "backend", "") == "hosted"
-                and (getattr(reviewer, "api_key", "") or "").strip()
-            ):
-                return True
-            return False
-
-        def describe_llm_profile_short(p: LlmProfile) -> str:
-            if p.backend != "hosted":
-                return "ollama"
-            key = "set" if (p.api_key or "").strip() else "missing"
-            return f"hosted {p.model!r} @ {p.base_url!r} (api_key: {key})"
-
-        def format_session_primary_llm_line(p: LlmProfile) -> str:
-            if p.backend == "hosted":
-                return describe_llm_profile_short(p)
-            om = effective_ollama_model_from_profile(p, self.ollama_model())
-            return f"ollama ({om!r})"
-
-        def format_session_reviewer_line(hosted: Optional[LlmProfile], ollama_model: Optional[str]) -> str:
-            if hosted is not None and hosted.backend == "hosted":
-                return describe_llm_profile_short(hosted)
-            return f"ollama ({(ollama_model or self.ollama_second_opinion_model())!r})"
-
-        def prepare_agent_turn_messages(
-            user_query: str,
-            today_str: str,
-            second_opinion: bool,
-            cloud: bool,
-            *,
-            primary_profile=None,
-            reviewer_ollama_model=None,
-            reviewer_hosted_profile=None,
-            enabled_tools=None,
-            system_instruction_override: Optional[str] = None,
-            skill_suffix: Optional[str] = None,
-            continuation: bool = False,
-        ) -> tuple:
-            prof = primary_profile or default_primary_llm_profile()
-            kw = dict(
-                today_str=today_str,
-                second_opinion=second_opinion,
-                cloud=cloud,
-                primary_profile=prof,
-                reviewer_ollama_model=reviewer_ollama_model,
-                reviewer_hosted_profile=reviewer_hosted_profile,
-                enabled_tools=enabled_tools,
-                system_instruction_override=system_instruction_override,
-                skill_suffix=skill_suffix,
-                ollama_model=effective_ollama_model_from_profile(prof, self.ollama_model()),
-                hosted_review_ready=hosted_review_ready,
-                tool_policy_runner_text=self.registry.tool_policy_runner_text,
-                tool_call_mode=self.ollama_tool_call_mode(),
-            )
-            system = prompts.build_agent_system_message(**kw)
-            user = prompts.interactive_turn_user_content(user_query, continuation=continuation)
-            return system, user
-
-        def call_while_judge(condition: str, messages: list, *, primary_profile, verbose: int) -> int:
-            return call_while_condition_judge(
-                condition,
-                messages,
-                primary_profile=primary_profile,
-                verbose=verbose,
-                default_primary_llm_profile=default_primary_llm_profile,
-                call_hosted_chat_plain=self.call_hosted_chat_plain,
-                call_ollama_plaintext=self.call_ollama_plaintext,
-                ollama_model=effective_ollama_model_from_profile(primary_profile, self.ollama_model()),
-                scalar_to_str_fn=scalar_to_str,
-            )
-
-        session = AgentSession(
+        kw = dict(
             settings=self.settings,
-            verbose=verbose,
-            second_opinion_enabled=second_opinion,
-            cloud_ai_enabled=cloud_ai,
+            verbose=int(verbose),
+            second_opinion_enabled=bool(second_opinion_enabled),
+            cloud_ai_enabled=bool(cloud_ai_enabled),
             save_context_path=save_context_path,
             enabled_tools=frozenset(enabled_tools),
             enabled_toolsets=frozenset(enabled_toolsets),
             primary_profile=primary_profile,
             reviewer_hosted_profile=reviewer_hosted_profile,
             reviewer_ollama_model=reviewer_ollama_model,
-            skills_map=skills_m,
-            prompt_templates=templates,
-            prompt_template_default=template_default,
-            prompt_templates_dir=st.get("prompt_templates_dir") or self.resolved_prompt_templates_dir(),
-            skills_dir=st.get("skills_dir") or self.resolved_skills_dir(),
-            tools_dir=st.get("tools_dir") or self.resolved_tools_dir(),
-            context_cfg=st.get("context_manager") if isinstance(st.get("context_manager"), dict) else {},
-            system_prompt_override=session_system_prompt,
-            system_prompt_path=session_system_prompt_path,
+            skills_map=skills_map,
+            prompt_templates=prompt_templates,
+            prompt_template_default=prompt_template_default,
+            prompt_templates_dir=prompt_templates_dir,
+            skills_dir=skills_dir,
+            tools_dir=tools_dir,
+            context_cfg=context_cfg if isinstance(context_cfg, dict) else {},
+            system_prompt_override=system_prompt_override,
+            system_prompt_path=system_prompt_path,
             session_prompt_template=session_prompt_template,
             agent_progress=self.agent_progress,
             fetch_ollama_local_model_names=lambda: fetch_ollama_local_model_names_impl(
@@ -1145,8 +1281,8 @@ class AgentApp:
                 self._last_ollama_usage,
                 self._chars_per_token_estimator,
             ),
-            format_session_primary_llm_line=format_session_primary_llm_line,
-            format_session_reviewer_line=format_session_reviewer_line,
+            format_session_primary_llm_line=self.format_session_primary_llm_line,
+            format_session_reviewer_line=self.format_session_reviewer_line,
             print_skill_usage_verbose=self.print_skill_usage_verbose,
             match_skill_detail=lambda u, sm: match_skill_detail(u, sm),
             ml_select_skill_id=lambda user_request, sm, **kw: self.ml_select_skill_id(
@@ -1158,7 +1294,7 @@ class AgentApp:
             route_requires_websearch=self.route_requires_websearch,
             deliverable_skip_mandatory_web=deliverable_skip_mandatory_web,
             user_wants_written_deliverable=user_wants_written_deliverable,
-            prepare_agent_turn_messages=prepare_agent_turn_messages,
+            prepare_agent_turn_messages=self.prepare_agent_turn_messages,
             conversation_turn_deps=self.conversation_turn_deps(),
             save_context_bundle=save_context_bundle,
             load_context_messages=load_context_messages,
@@ -1179,7 +1315,7 @@ class AgentApp:
             settings_set=self.settings.set,
             LlmProfile_cls=LlmProfile,
             default_primary_llm_profile=default_primary_llm_profile,
-            describe_llm_profile_short=describe_llm_profile_short,
+            describe_llm_profile_short=self.describe_llm_profile_short,
             ollama_second_opinion_model=self.ollama_second_opinion_model,
             ollama_request_think_value=self.ollama_request_think_value,
             agent_thinking_level=lambda: self.settings_get_str(("agent", "thinking_level"), ""),
@@ -1187,13 +1323,64 @@ class AgentApp:
             agent_stream_thinking_enabled=lambda: self.settings_get_bool(("agent", "stream_thinking"), False),
             verbose_ack_message=self.verbose_ack_message,
             parse_while_repl_tokens=parse_while_repl_tokens,
-            call_while_condition_judge=call_while_judge,
-            python_fork_agent=None,
-            python_delegate_line=None,
-            python_host_command=None,
-            python_enqueue_line=None,
+            call_while_condition_judge=self.while_condition_judge,
             host_app=self,
-            repl_completion_ollama_models=self.repl_completion_ollama_models(),
+        )
+        kw.update(wiring_overrides)
+        if "repl_completion_ollama_models" not in kw:
+            kw["repl_completion_ollama_models"] = self.repl_completion_ollama_models()
+        session = AgentSession(**kw)
+        self._session_refs.append(weakref.ref(session))
+        return session
+
+    # --- run modes ---
+
+    def run_interactive(
+        self,
+        *,
+        st: dict,
+        verbose: int,
+        second_opinion: bool,
+        cloud_ai: bool,
+        save_context_path: Optional[str],
+        enabled_tools: AbstractSet[str],
+        prompt_template_selected: Optional[str],
+    ) -> None:
+        """
+        Multi-turn stdin loop when no query is given on the command line.
+        """
+        templates = (
+            st.get("prompt_templates")
+            if isinstance(st.get("prompt_templates"), dict)
+            else prompt_templates_io.load_prompt_templates_from_dir(self.default_prompt_templates_dir())
+        )
+        template_default = (st.get("prompt_template_default") or "").strip() or "coding"
+        session_system_prompt, session_system_prompt_path, session_prompt_template = (
+            self.resolve_session_prompt(
+                st, templates, template_default, selected=prompt_template_selected
+            )
+        )
+
+        session = self.build_session(
+            verbose=verbose,
+            second_opinion_enabled=second_opinion,
+            cloud_ai_enabled=cloud_ai,
+            save_context_path=save_context_path,
+            enabled_tools=enabled_tools,
+            enabled_toolsets=st.get("enabled_toolsets") or set(),
+            primary_profile=st.get("primary_profile") or default_primary_llm_profile(),
+            reviewer_hosted_profile=st.get("reviewer_hosted_profile"),
+            reviewer_ollama_model=st.get("reviewer_ollama_model"),
+            skills_map=st.get("skills") if isinstance(st.get("skills"), dict) else {},
+            prompt_templates=templates,
+            prompt_template_default=template_default,
+            prompt_templates_dir=st.get("prompt_templates_dir") or self.resolved_prompt_templates_dir(),
+            skills_dir=st.get("skills_dir") or self.resolved_skills_dir(),
+            tools_dir=st.get("tools_dir") or self.resolved_tools_dir(),
+            context_cfg=st.get("context_manager"),
+            system_prompt_override=session_system_prompt,
+            system_prompt_path=session_system_prompt_path,
+            session_prompt_template=session_prompt_template,
         )
         session.seed_mcp_tools_if_connected()
 
@@ -1208,134 +1395,8 @@ class AgentApp:
         )
 
     def run(self, argv: Optional[list[str]] = None) -> None:
-        from agentlib.cli import parse_and_apply_cli_config_flag, parse_main_argv
-
-        argv0 = list(sys.argv[1:] if argv is None else argv)
-        argv1 = parse_and_apply_cli_config_flag(argv0)
-        raw_prefs = self.load_prefs()
-        st = self.session_defaults_from_prefs(raw_prefs)
-
-        try:
-            self.registry.load_plugin_toolsets(self.resolved_tools_dir(raw_prefs))
-            self.registry.register_aliases()
-        except Exception:
-            pass
-
-        self.sync_mcp()
-
-        verbose0 = coerce_verbose_level(st.get("verbose", 0))
-        second_opinion0 = bool(st["second_opinion_enabled"])
-        cloud0 = bool(st["cloud_ai_enabled"])
-        enabled_tools0 = set(st["enabled_tools"])
-        save_context_path0: Optional[str] = st["save_context_path"]
-        primary_profile0 = st["primary_profile"]
-        reviewer_hosted_profile: Optional[LlmProfile] = st["reviewer_hosted_profile"]
-        reviewer_ollama_model: Optional[str] = st["reviewer_ollama_model"]
-
-        parsed = parse_main_argv(
-            argv1,
-            verbose=verbose0,
-            second_opinion_enabled=second_opinion0,
-            cloud_ai_enabled=cloud0,
-            save_context_path=save_context_path0,
-            enabled_tools=enabled_tools0,
-            primary_profile=primary_profile0,
-            reviewer_hosted_profile=reviewer_hosted_profile,
-            reviewer_ollama_model=reviewer_ollama_model,
-            strip_leading_dashes_flag=self.strip_leading_dashes_flag,
-            print_cli_help=self.print_cli_help,
-            apply_cli_primary_model=self.apply_cli_primary_model,
-            normalize_tool_name=self.registry.normalize_tool_name,
-            format_unknown_tool_hint=self.registry.format_unknown_tool_hint,
-            format_settings_tools_list=self.registry.format_settings_tools_list,
-        )
-        if parsed.help_requested:
-            return
-
-        set_debug_llm_log_path(parsed.debug_llm_log_path)
-
-        verbose = parsed.verbose
-        second_opinion_enabled = parsed.second_opinion_enabled
-        cloud_ai_enabled = parsed.cloud_ai_enabled
-        prompt_template_selected = parsed.prompt_template_selected
-        load_context_path = parsed.load_context_path
-        save_context_path = parsed.save_context_path
-        enabled_tools = set(parsed.enabled_tools)
-        query_parts = list(parsed.query_parts)
-
-        if not sys.stdout.isatty() and not parsed.verbose_flag_set:
-            verbose = 0
-        if not sys.stdout.isatty() and not parsed.second_opinion_flag_set:
-            second_opinion_enabled = False
-        if not sys.stdout.isatty() and not parsed.cloud_ai_flag_set:
-            cloud_ai_enabled = False
-
-        if not query_parts:
-            if load_context_path:
-                print("Error: --load_context requires a follow-up question on the command line.")
-                return
-            self.run_interactive(
-                st=st,
-                verbose=verbose,
-                second_opinion=second_opinion_enabled,
-                cloud_ai=cloud_ai_enabled,
-                save_context_path=save_context_path,
-                enabled_tools=frozenset(enabled_tools),
-                prompt_template_selected=prompt_template_selected,
-            )
-            return
-
-        # One-shot CLI turn (system message injected per LLM call, not stored in transcript).
-        user_query = " ".join(query_parts)
-        today_str = datetime.date.today().strftime("%Y-%m-%d (%A)")
-        agent_system = cli_build_agent_system_message(
-            self,
-            today_str=today_str,
-            second_opinion_enabled=second_opinion_enabled,
-            cloud_ai_enabled=cloud_ai_enabled,
-            primary_profile=parsed.primary_profile,
-            reviewer_ollama_model=reviewer_ollama_model,
-            reviewer_hosted_profile=reviewer_hosted_profile,
-            enabled_tools=frozenset(enabled_tools),
-            system_instruction_override=st.get("system_prompt"),
-        )
-        messages = [
-            {"role": "user", "content": prompts.interactive_turn_user_content(user_query)},
-        ]
-        lb_ms, lb_msw, lb_mtcw, lb_mfpw = self.agent_loop_budget()
-        answered, final_answer = run_agent_conversation_turn(
-            messages,
-            user_query,
-            today_str,
-            self.conversation_turn_deps(),
-            web_required=False,
-            deliverable_wanted=user_wants_written_deliverable(user_query),
-            verbose=verbose,
-            second_opinion_enabled=second_opinion_enabled,
-            cloud_ai_enabled=cloud_ai_enabled,
-            primary_profile=parsed.primary_profile,
-            reviewer_hosted_profile=reviewer_hosted_profile,
-            reviewer_ollama_model=reviewer_ollama_model,
-            enabled_tools=frozenset(enabled_tools),
-            interactive_tool_recovery=bool(sys.stdin.isatty() and sys.stdout.isatty()),
-            context_cfg=st.get("context_manager"),
-            print_answer=False,
-            max_agent_steps=lb_ms,
-            max_agent_steps_web=lb_msw,
-            max_tool_calls_web=lb_mtcw,
-            max_fetch_page_web=lb_mfpw,
-            agent_system_message=agent_system,
-        )
-        _ = answered
-        if final_answer:
-            from agentlib.sink import print_turn_final_answer
-
-            print_turn_final_answer(final_answer)
-        if save_context_path:
-            try:
-                save_context_bundle(save_context_path, messages, user_query, final_answer, answered)
-            except OSError:
-                pass
+        """Run the CLI against this app (same code path as :func:`main`)."""
+        main(argv, app=self)
 
 
 def default_app() -> AgentApp:
@@ -1345,75 +1406,6 @@ def default_app() -> AgentApp:
     registry.load_plugin_toolsets(registry.default_tools_dir)
     registry.register_aliases()
     return AgentApp(settings=settings, registry=registry, project_dir=project_dir)
-
-
-def _cli_hosted_review_ready(app: "AgentApp") -> Callable[[bool, object], bool]:
-    def hosted_review_ready(cloud: bool, reviewer) -> bool:
-        if cloud and app.settings.get_str(("openai", "api_key"), "").strip():
-            return True
-        if (
-            reviewer is not None
-            and getattr(reviewer, "backend", "") == "hosted"
-            and (getattr(reviewer, "api_key", "") or "").strip()
-        ):
-            return True
-        return False
-
-    return hosted_review_ready
-
-
-def cli_build_agent_system_message(
-    app: "AgentApp",
-    *,
-    today_str: str,
-    second_opinion_enabled: bool,
-    cloud_ai_enabled: bool,
-    primary_profile,
-    reviewer_ollama_model: Optional[str],
-    reviewer_hosted_profile: Optional[LlmProfile],
-    enabled_tools: AbstractSet[str],
-    system_instruction_override: Optional[str] = None,
-    skill_suffix: Optional[str] = None,
-) -> str:
-    return prompts.build_agent_system_message(
-        today_str=today_str,
-        second_opinion=second_opinion_enabled,
-        cloud=cloud_ai_enabled,
-        primary_profile=primary_profile,
-        reviewer_ollama_model=reviewer_ollama_model,
-        reviewer_hosted_profile=reviewer_hosted_profile,
-        enabled_tools=enabled_tools,
-        system_instruction_override=system_instruction_override,
-        skill_suffix=skill_suffix,
-        ollama_model=effective_ollama_model_from_profile(primary_profile, app.ollama_model()),
-        hosted_review_ready=_cli_hosted_review_ready(app),
-        tool_policy_runner_text=app.registry.tool_policy_runner_text,
-        tool_call_mode=app.ollama_tool_call_mode(),
-    )
-
-
-def _runner_instruction_bits(
-    app: "AgentApp",
-    second_opinion_enabled: bool,
-    cloud_ai_enabled: bool,
-    *,
-    primary_profile,
-    reviewer_ollama_model: Optional[str],
-    reviewer_hosted_profile: Optional[LlmProfile],
-    enabled_tools: AbstractSet[str],
-    tool_policy_runner_text: Callable[[Optional[AbstractSet[str]]], str],
-) -> str:
-    return prompts.runner_instruction_bits(
-        second_opinion=second_opinion_enabled,
-        cloud=cloud_ai_enabled,
-        primary_profile=primary_profile,
-        reviewer_hosted_profile=reviewer_hosted_profile,
-        reviewer_ollama_model=reviewer_ollama_model,
-        enabled_tools=enabled_tools,
-        ollama_model=app.ollama_model(),
-        hosted_review_ready=_cli_hosted_review_ready(app),
-        tool_policy_runner_text=tool_policy_runner_text,
-    )
 
 
 def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) -> None:
@@ -1427,17 +1419,14 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
     app0 = app or get_default_app()
     argv0 = list(sys.argv[1:] if argv is None else argv)
     argv1 = parse_and_apply_cli_config_flag(argv0)
-    raw_prefs = app0.load_prefs()
-    st = app0.session_defaults_from_prefs(raw_prefs)
-
-    # Reload plugin toolsets after prefs are applied so tools_dir override works.
-    try:
-        app0.registry.load_plugin_toolsets(app0.resolved_tools_dir(raw_prefs))
-        app0.registry.register_aliases()
-    except Exception:
-        pass
-
-    app0.sync_mcp()
+    _raw_prefs, st = app0.load_session_defaults(connect_mcp=False)
+    # MCP tool ids take part in --enable-tool / --list-tools, so connect before parsing —
+    # but do not spawn MCP servers just to print --help.
+    if not any(
+        (a or "").startswith("-") and app0.strip_leading_dashes_flag(a) in ("help", "h", "?")
+        for a in argv1
+    ):
+        app0.ensure_mcp()
 
     verbose0 = coerce_verbose_level(st.get("verbose", 0))
     second_opinion0 = bool(st["second_opinion_enabled"])
@@ -1531,11 +1520,10 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
                 )
                 return
 
-    agent_system = cli_build_agent_system_message(
-        app0,
+    agent_system = app0.build_agent_system_message(
         today_str=today_str,
-        second_opinion_enabled=second_opinion_enabled,
-        cloud_ai_enabled=cloud_ai_enabled,
+        second_opinion=second_opinion_enabled,
+        cloud=cloud_ai_enabled,
         primary_profile=primary_profile,
         reviewer_ollama_model=reviewer_ollama_model,
         reviewer_hosted_profile=reviewer_hosted_profile,
