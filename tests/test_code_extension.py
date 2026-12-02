@@ -1,17 +1,18 @@
-"""Unit tests for ``extensions/code.py`` verdict parsing and fork post-load lines."""
+"""Tests for ``extensions/code.py``: one agent, with the extension running the tests."""
 
 from __future__ import annotations
 
 import importlib.util
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
 
-from agentlib.repl_extensions import ReplExtensionRegistry
 from agentlib.settings import AgentSettings
-from agentlib.tui_parse import parse_fork_background_command
 
 _EXT = Path(__file__).resolve().parent.parent / "extensions" / "code.py"
+PY = f'"{sys.executable}"'
 
 
 @pytest.fixture(scope="module")
@@ -23,432 +24,246 @@ def code_ext():
     return mod
 
 
-def test_parse_pipeline_verdict_pass(code_ext):
-    text = """Hello
----PIPELINE---
-VERDICT: PASS
-SUMMARY: all good
----END---
-tail"""
-    assert code_ext.parse_pipeline_verdict(text) == (True, "all good")
-
-
-def test_parse_pipeline_verdict_fail(code_ext):
-    text = """---PIPELINE---
-VERDICT: FAIL
-SUMMARY: broken
----END---"""
-    assert code_ext.parse_pipeline_verdict(text) == (False, "broken")
-
-
-def test_parse_pipeline_verdict_last_block_wins(code_ext):
-    text = """---PIPELINE---
-VERDICT: FAIL
-SUMMARY: first
----END---
-more
----PIPELINE---
-VERDICT: PASS
-SUMMARY: second
----END---"""
-    assert code_ext.parse_pipeline_verdict(text) == (True, "second")
-
-
-def test_parse_pipeline_verdict_none(code_ext):
-    assert code_ext.parse_pipeline_verdict("no block here") is None
-    assert code_ext.parse_pipeline_verdict("") is None
-
-
-def test_post_load_fork_lines_parse_as_single_command(code_ext):
-    """Regression: coder boot must parse (apostrophe in designer's; naive shlex.quote breaks on first ")."""
-    for ln in code_ext._POST_LOAD_LINES:
-        r = parse_fork_background_command(ln)
-        assert r is not None, ln[:120]
-        name, cmds = r
-        assert name in ("designer", "coder", "reviewer", "tester")
-        assert len(cmds) == 1, (name, len(cmds))
-
-
-def test_pipeline_limits_reads_extensions_prefs(code_ext):
-    class _S:
-        settings: AgentSettings
-
-    s = _S()
-    s.settings = AgentSettings.defaults()
-    s.settings.extensions_set_kv("code_pipeline", "code_test_max", "2")
-    lim = code_ext._pipeline_limits(s)
-    assert lim.code_test_max == 2
-    assert lim.design_review_max >= 1
-
-
-def test_parse_pipeline_verdict_preserves_multiline_summary(code_ext):
-    text = """---PIPELINE---
-VERDICT: PASS
-SUMMARY: line one
-  spaced  
-line three
----END---"""
-    v, s = code_ext.parse_pipeline_verdict(text)
-    assert v is True
-    assert "line one" in s
-    assert "spaced" in s
-    assert "line three" in s
-    assert "\n" in s
-
-
-def test_parse_verdict_is_lenient(code_ext):
-    v = code_ext.parse_pipeline_verdict
-    assert v("I changed a.py.\n\nVERDICT: PASS\nSUMMARY: changed a.py") == (True, "changed a.py")
-    assert v("**Verdict:** fail\n**Summary:** tests broke") == (False, "tests broke")
-    assert v("VERDICT: PASS\nall three tests pass") == (True, "all three tests pass")
-    # No summary after the verdict: fall back to the reply text before it.
-    assert v("Edited a.py and ran pytest.\nVERDICT: PASS") == (True, "Edited a.py and ran pytest.")
-    assert v("the verdict is unclear") is None
-
-
-def test_retry_nudge_is_short_and_states_the_format(code_ext):
-    n = code_ext._retry_nudge("some prior text")
-    assert "VERDICT: PASS or FAIL" in n and "did not end with a VERDICT" in n
-    assert "JSON" not in n and len(n) < 400
-    assert "without a reply" in code_ext._retry_nudge("")
-
-
-def test_step_prompts_have_no_json_or_wrapper_talk(code_ext):
-    class S:
-        session_cwd = ""
-
-    for role in ("designer", "coder", "reviewer", "tester"):
-        p = code_ext._step_prompt(S(), role, "TASK_TEXT")
-        assert "TASK_TEXT" in p and p.startswith(f"You are the {role}")
-        assert p.count("VERDICT: PASS or FAIL") == 1
-        assert "JSON" not in p and "---PIPELINE---" not in p and '"action"' not in p
-    assert code_ext.NO_TESTS_WARNING in code_ext._step_prompt(S(), "tester", "t")
-
-
-def _lane_session(dl):
-    class S:
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(dl)
-        settings = AgentSettings.defaults()
-        session_cwd = ""
-
-    return S()
-
-
-def test_parse_or_retry_nudges_when_substantial_reply_has_no_verdict(code_ext):
-    calls: list[str] = []
-
-    def dl(role, cmd):
-        calls.append(cmd)
-        if len(calls) == 1:
-            return {"type": "turn", "answer": "x" * 220}
-        return {"type": "turn", "answer": "VERDICT: PASS\nSUMMARY: fixed\n"}
-
-    s = _lane_session(dl)
-    pf = [0]
-    ok, summary = code_ext._parse_or_retry(
-        s, "coder", lambda _prev: "BASE_TASK", parse_fails=pf, stage="unit", lim=code_ext._pipeline_limits(s)
-    )
-    assert (ok, summary) == (True, "fixed")
-    assert pf[0] == 0
-    assert "BASE_TASK" in calls[0]
-    # The retry is a short nudge; the task is already in the conversation.
-    assert "BASE_TASK" not in calls[1] and "did not end with a VERDICT" in calls[1]
-
-
-def test_parse_or_retry_short_reply_increments_parse_fails(code_ext):
-    calls: list[str] = []
-
-    def dl(role, cmd):
-        calls.append(cmd)
-        return {"type": "turn", "answer": "short"}
-
-    s = _lane_session(dl)
-    lim = code_ext._pipeline_limits(s)
-    assert (lim.code_test_max, lim.design_review_max, lim.inner_round_max) == (3, 3, 2)
-    pf = [0]
-    ok, _ = code_ext._parse_or_retry(s, "designer", lambda _p: "ASK", parse_fails=pf, stage="unit", lim=lim)
-    assert ok is False
-    assert pf[0] == 2 and len(calls) == 2
-
-
-def test_parse_or_retry_nudges_when_first_reply_empty(code_ext):
-    calls: list[str] = []
-
-    def dl(role, cmd):
-        calls.append(cmd)
-        if len(calls) == 1:
-            return {"type": "turn", "answer": ""}
-        return {"type": "turn", "answer": "VERDICT: PASS\nSUMMARY: ok\n"}
-
-    s = _lane_session(dl)
-    ok, _ = code_ext._parse_or_retry(
-        s, "coder", lambda _prev: "BASE_TASK", parse_fails=[0], stage="unit", lim=code_ext._pipeline_limits(s)
-    )
-    assert ok is True and len(calls) == 2
-    assert "without a reply" in calls[1]
-
-
-def test_multilane_pipeline_available_requires_both_hooks(code_ext):
-    class _ForkOnly:
-        python_fork_background_agent = lambda *_a, **_k: None
-        python_delegate_line = None
-
-    class _DelOnly:
-        python_fork_background_agent = None
-        python_delegate_line = lambda *_a, **_k: None
-
-    class _Both:
-        python_fork_background_agent = lambda *_a, **_k: None
-        python_delegate_line = lambda *_a, **_k: None
-
-    assert not code_ext._multilane_pipeline_available(_ForkOnly())
-    assert not code_ext._multilane_pipeline_available(_DelOnly())
-    assert code_ext._multilane_pipeline_available(_Both())
-
-
-def test_delegate_single_lane_uses_execute_line(code_ext):
-    calls: list[str] = []
+def _session(cwd, on_prompt, **prefs):
+    """A session whose "agent" is ``on_prompt(prompt, n) -> reply`` (it may edit files in cwd)."""
+    prompts: list[str] = []
 
     def el(line: str, emit=None):
-        calls.append(line)
-        return {
-            "type": "turn",
-            "answer": "---PIPELINE---\nVERDICT: PASS\nSUMMARY: step\n---END---\n",
-        }
-
-    class S:
-        python_fork_background_agent = None
-        python_delegate_line = None
-        execute_line = staticmethod(el)
-        settings = AgentSettings.defaults()
-
-    out = code_ext._delegate(S(), "designer", "  prompt  ")
-    assert "PIPELINE" in out
-    assert calls == ["prompt"]
-
-
-def test_register_repl_post_load_empty_without_multilane(code_ext):
-    class S:
-        settings = AgentSettings.defaults()
-        python_fork_background_agent = None
-        python_delegate_line = None
-
-        def _repl_register_extension_command(self, key, handler, *, complete=None):
-            self._cmd = (key, handler)
-
-    s = S()
-    reg = ReplExtensionRegistry(session=s, script_path=str(_EXT))
-    post = code_ext.register_repl(s, reg)
-    assert post == []
-
-
-def test_register_repl_post_load_fork_lines_when_multilane(code_ext):
-    class S:
-        settings = AgentSettings.defaults()
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(lambda *_a, **_k: {"type": "turn", "answer": ""})
-
-        def _repl_register_extension_command(self, key, handler, *, complete=None):
-            pass
-
-    s = S()
-    reg = ReplExtensionRegistry(session=s, script_path=str(_EXT))
-    post = code_ext.register_repl(s, reg)
-    assert isinstance(post, list)
-    assert len(post) == len(code_ext._POST_LOAD_LINES)
-
-
-def test_register_repl_single_lane_skips_fork_lines_even_when_multilane(code_ext):
-    class S:
-        settings = AgentSettings.defaults()
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(lambda *_a, **_k: {"type": "turn", "answer": ""})
-
-        def _repl_register_extension_command(self, key, handler, *, complete=None):
-            pass
-
-    s = S()
-    reg = ReplExtensionRegistry(session=s, script_path=str(_EXT), load_flags=frozenset({"single_lane"}))
-    post = code_ext.register_repl(s, reg)
-    assert post == []
-
-
-def test_delegate_multilane_uses_execute_line_when_single_lane_flag(code_ext):
-    calls: list[tuple] = []
-
-    def el(line: str, emit=None):
-        calls.append(("el", line[:50]))
-        return {"type": "turn", "answer": "via_execute"}
+        prompts.append(line)
+        return {"type": "turn", "answer": on_prompt(line, len(prompts)) or ""}
 
     class S:
         settings = AgentSettings.defaults()
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"ok": True})
-
-        def python_delegate_line(self, role, text):
-            calls.append(("dl", role, text[:20]))
-            return {"type": "turn", "answer": "via_delegate"}
-
-        execute_line = staticmethod(el)
-        repl_code_extension_single_lane = True
-
-    out = code_ext._delegate(S(), "designer", "prompt")
-    assert out == "via_execute"
-    assert calls and calls[0][0] == "el"
-    verdict = "VERDICT: PASS\nSUMMARY: ok\n"
-    calls: list[str] = []
-
-    def el(line: str, emit=None):
-        calls.append(line)
-        return {"type": "turn", "answer": verdict}
-
-    class S:
-        settings = AgentSettings.defaults()
-        session_cwd = "/tmp"
-        python_fork_background_agent = None
-        python_delegate_line = None
+        session_cwd = str(cwd)
         execute_line = staticmethod(el)
 
-    msg = code_ext._run_pipeline(S(), "add a small feature")
-    assert "Pipeline complete" in msg
-    assert len(calls) == 4
+    for k, v in prefs.items():
+        S.settings.extensions_set_kv("code_pipeline", k, str(v))
+    return S(), prompts
 
 
-def test_parse_code_rest_empty(code_ext):
-    f, ask = code_ext._parse_code_rest("")
-    assert ask == ""
-    assert not any(f)
+def _git_init(path):
+    for args in (["init", "-q"], ["add", "-A"], ["-c", "user.email=t@example.com", "-c", "user.name=t", "commit", "-qm", "init", "--allow-empty"]):
+        subprocess.run(["git", "-C", str(path), *args], check=True, capture_output=True)
 
 
-def test_parse_code_rest_flags_and_ask(code_ext):
-    f, ask = code_ext._parse_code_rest("  --skip_design   --skip_test  fix login  ")
-    assert f.skip_design and f.skip_test and not f.skip_review
-    assert ask == "fix login"
+# --- arguments ---------------------------------------------------------------------
 
 
-def test_parse_code_rest_all_flags_order_independent_for_ask(code_ext):
-    f, ask = code_ext._parse_code_rest("--skip_review --skip_design do thing")
-    assert f.skip_design and f.skip_review and not f.skip_test
-    assert ask == "do thing"
+def test_parse_args(code_ext):
+    p = code_ext._parse_args
+    assert p("") == code_ext._Args()
+    a = p('  --plan --test "pytest -q tests/unit"  fix login ')
+    assert (a.plan, a.no_test, a.test_command, a.request) == (True, False, "pytest -q tests/unit", "fix login")
+    assert p("--no-test do it").no_test
+    assert p("--test").error
+    # An unknown flag is where the request starts; the request keeps its line breaks.
+    assert p("--verbose flag\n    def f():\n        return 1").request == "--verbose flag\n    def f():\n        return 1"
 
 
-def test_parse_code_rest_unknown_token_stops_flags(code_ext):
-    f, ask = code_ext._parse_code_rest("--skip_design --not_a_flag rest")
-    assert f.skip_design
-    assert ask == "--not_a_flag rest"
+def test_usage_when_no_request(code_ext, tmp_path):
+    s, prompts = _session(tmp_path, lambda p, n: "x")
+    assert "Usage" in code_ext._run_pipeline(s, "--plan")
+    assert prompts == []
 
 
-def test_run_pipeline_single_lane_skip_all_but_coder(code_ext):
-    verdict = "VERDICT: PASS\nSUMMARY: ok\n"
-    calls: list[str] = []
-
-    def el(line: str, emit=None):
-        calls.append(line)
-        return {"type": "turn", "answer": verdict}
-
-    class S:
-        settings = AgentSettings.defaults()
-        session_cwd = "/tmp"
-        python_fork_background_agent = None
-        python_delegate_line = None
-        execute_line = staticmethod(el)
-
-    msg = code_ext._run_pipeline(S(), "--skip_design --skip_review --skip_test only coder runs")
-    assert "Pipeline complete" in msg
-    assert len(calls) == 1
+# --- test command --------------------------------------------------------------------
 
 
-def test_git_repo_snapshot_empty_cwd(code_ext):
-    class S:
-        session_cwd = ""
-
-    assert code_ext._git_repo_snapshot_blurb(S()) == ""
-
-
-def test_git_repo_snapshot_non_repo_directory(code_ext, tmp_path):
-    class S:
-        session_cwd = str(tmp_path)
-
-    blur = code_ext._git_repo_snapshot_blurb(S())
-    assert "Orchestrator repo snapshot (git)" in blur
-    assert "not a git repository" in blur.lower() or "not under git" in blur.lower()
-
-
-def test_git_repo_snapshot_populated_repo(code_ext, tmp_path):
-    import subprocess
-
-    try:
-        subprocess.run(["git", "--version"], check=True, capture_output=True, timeout=5)
-    except (FileNotFoundError, subprocess.SubprocessError, OSError):
-        import pytest
-
-        pytest.skip("git not installed")
-
-    subprocess.run(["git", "init"], cwd=str(tmp_path), check=True, capture_output=True, timeout=10)
-    subprocess.run(
-        ["git", "-C", str(tmp_path), "config", "user.email", "test@test.t"],
-        check=True,
-        capture_output=True,
-    )
-    subprocess.run(
-        ["git", "-C", str(tmp_path), "config", "user.name", "test"],
-        check=True,
-        capture_output=True,
-    )
-    (tmp_path / "f.txt").write_text("v1\n")
-    subprocess.run(["git", "-C", str(tmp_path), "add", "f.txt"], check=True, capture_output=True)
-    subprocess.run(["git", "-C", str(tmp_path), "commit", "-m", "c1"], check=True, capture_output=True)
-    (tmp_path / "f.txt").write_text("v2\n")
-
-    class S:
-        session_cwd = str(tmp_path)
-
-    blur = code_ext._git_repo_snapshot_blurb(S())
-    assert "git status" in blur.lower()
-    assert "f.txt" in blur
+def test_detect_test_command(code_ext, tmp_path):
+    d = code_ext.detect_test_command
+    assert d(str(tmp_path)) == ""
+    (tmp_path / "Makefile").write_text("build:\n\ttrue\ntest:\n\ttrue\n")
+    assert d(str(tmp_path)) == "make test"
+    (tmp_path / "go.mod").write_text("module x\n")
+    assert d(str(tmp_path)) == "go test ./..."
+    (tmp_path / "Cargo.toml").write_text("[package]\n")
+    assert d(str(tmp_path)) == "cargo test"
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "echo \\"Error: no test specified\\" && exit 1"}}')
+    assert d(str(tmp_path)) == "cargo test"
+    (tmp_path / "package.json").write_text('{"scripts": {"test": "vitest run"}}')
+    assert d(str(tmp_path)) == "npm test"
+    (tmp_path / "node_modules").mkdir()
+    (tmp_path / "node_modules" / "test_x.py").write_text("")
+    assert d(str(tmp_path)) == "npm test"  # skipped folder
+    (tmp_path / "tests").mkdir()
+    (tmp_path / "tests" / "test_a.py").write_text("")
+    assert d(str(tmp_path)) == "python3 -m pytest -q"
+    (tmp_path / "uv.lock").write_text("")
+    assert d(str(tmp_path)) == "uv run pytest -q"
 
 
-def _single_lane(replies):
-    calls: list[str] = []
-    it = iter(replies)
-
-    def el(line: str, emit=None):
-        calls.append(line)
-        return {"type": "turn", "answer": next(it)}
-
-    class S:
-        settings = AgentSettings.defaults()
-        session_cwd = ""
-        python_fork_background_agent = None
-        python_delegate_line = None
-        execute_line = staticmethod(el)
-
-    return S(), calls
+def test_command_from_reply(code_ext):
+    c = code_ext._command_from_reply
+    assert c("pytest -q") == "pytest -q"
+    assert c("The command is `npm test`.") == "npm test"
+    assert c("Run this:\n```bash\n$ make check\n```") == "make check"
+    assert c("NONE") == "" and c("None.") == "" and c("") == ""
 
 
-def test_request_keeps_its_line_breaks(code_ext):
-    f, ask = code_ext._parse_code_rest("--skip_test add this:\n    def f():\n        return 1")
-    assert f.skip_test and ask == "add this:\n    def f():\n        return 1"
-    s, calls = _single_lane(["VERDICT: PASS\nSUMMARY: ok"])
-    code_ext._run_pipeline(s, "--skip_design --skip_review --skip_test add this:\n    def f():\n        return 1")
-    assert "    def f():\n        return 1" in calls[0]
+def test_run_tests_reports_exit_and_keeps_the_end_of_output(code_ext, tmp_path):
+    ok = code_ext.run_tests(f"{PY} -c \"print('fine')\"", str(tmp_path), 30, 4000)
+    assert ok.passed and ok.exit_code == 0 and "fine" in ok.output
+    bad = code_ext.run_tests(f"{PY} -c \"print('a'*3000); print('THE_END'); raise SystemExit(3)\"", str(tmp_path), 30, 500)
+    assert not bad.passed and bad.exit_code == 3
+    assert bad.output.endswith("THE_END") and "not shown" in bad.output
+    slow = code_ext.run_tests(f"{PY} -c \"import time; time.sleep(30)\"", str(tmp_path), 1, 500)
+    assert not slow.passed and "did not finish" in slow.output
 
 
-def test_no_tests_passes_with_warning(code_ext):
-    ok = "VERDICT: PASS\nSUMMARY: ok"
-    s, calls = _single_lane([ok, ok, ok, "VERDICT: PASS\nSUMMARY: WARNING: no tests were run. No test suite found."])
+# --- pipeline ------------------------------------------------------------------------
+
+
+def test_pass_first_time(code_ext, tmp_path):
+    s, prompts = _session(tmp_path, lambda p, n: "changed calc.py")
+    msg = code_ext._run_pipeline(s, f"--test '{PY} -c pass' add multiply\n  with a test")
+    assert msg.startswith("[code] Done: tests pass (")
+    assert len(prompts) == 1
+    assert "REQUEST:\nadd multiply\n  with a test" in prompts[0]
+    assert "The tests will be run for you afterwards" in prompts[0]
+    assert "JSON" not in prompts[0] and "VERDICT" not in prompts[0]
+    assert "changed calc.py" in msg
+
+
+def test_failure_goes_back_to_the_agent_until_tests_pass(code_ext, tmp_path):
+    flag = tmp_path / "fixed.txt"
+
+    def agent(prompt, n):
+        if n == 3:
+            flag.write_text("ok")
+        return f"reply {n}"
+
+    cmd = f"{PY} -c \"import os,sys; print('boom_output'); sys.exit(0 if os.path.exists('fixed.txt') else 1)\""
+    s, prompts = _session(tmp_path, agent, test_command=cmd)
     msg = code_ext._run_pipeline(s, "add a feature")
-    assert "Pipeline complete" in msg and "WARNING" in msg and "unverified" in msg
-    assert "Tester PASS" not in msg
-    assert len(calls) == 4
+    assert "Done: tests pass after 2 fix attempt(s)" in msg
+    assert len(prompts) == 3
+    assert prompts[1].startswith("The tests failed.") and "boom_output" in prompts[1] and "(exit code: 1)" in prompts[1]
 
 
-def test_tester_fail_reruns_coder_with_feedback_and_stops_at_limit(code_ext):
-    ok = "VERDICT: PASS\nSUMMARY: ok"
-    bad = "VERDICT: FAIL\nSUMMARY: test_x failed: boom"
-    # designer, then (coder, reviewer, tester-fail) x3
-    s, calls = _single_lane([ok] + [ok, ok, bad] * 3)
+def test_gives_up_after_fix_attempts_max(code_ext, tmp_path):
+    cmd = f"{PY} -c \"print('still_broken'); raise SystemExit(2)\""
+    s, prompts = _session(tmp_path, lambda p, n: "tried", test_command=cmd)
     msg = code_ext._run_pipeline(s, "add a feature")
-    assert "exceeded 3 cycles" in msg and "boom" in msg
-    assert len(calls) == 10
-    assert "test_x failed: boom" in calls[4]  # second coder pass sees the tester's report
+    assert "FAILED: tests still fail after 3 fix attempt(s)" in msg and "still_broken" in msg
+    assert len(prompts) == 4  # the change + 3 fixes
+
+    s, prompts = _session(tmp_path, lambda p, n: "tried", test_command=cmd, fix_attempts_max=1)
+    assert "after 1 fix attempt(s)" in code_ext._run_pipeline(s, "add a feature")
+    assert len(prompts) == 2
+
+
+def test_no_test_command_is_unverified_after_asking_the_agent(code_ext, tmp_path):
+    s, prompts = _session(tmp_path, lambda p, n: "NONE" if "single shell command" in p else "did it")
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert code_ext.UNVERIFIED in msg and "no test command" in msg
+    assert len(prompts) == 2 and "did it" in msg
+
+
+def test_agent_supplied_test_command_is_used(code_ext, tmp_path):
+    s, prompts = _session(
+        tmp_path, lambda p, n: f"`{PY} -c pass`" if "single shell command" in p else "did it"
+    )
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert "Done: tests pass" in msg
+
+
+def test_tests_added_by_the_change_are_detected(code_ext, tmp_path):
+    def agent(prompt, n):
+        (tmp_path / "test_new.py").write_text("def test_ok():\n    assert True\n")
+        return "added test_new.py"
+
+    s, prompts = _session(tmp_path, agent)
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert "Done: tests pass (python3 -m pytest -q)" in msg
+    assert len(prompts) == 1
+
+
+def test_no_test_flag_and_pytest_collecting_nothing_are_unverified(code_ext, tmp_path):
+    s, prompts = _session(tmp_path, lambda p, n: "did it")
+    msg = code_ext._run_pipeline(s, "--no_test add a feature")
+    assert code_ext.UNVERIFIED in msg and "--no_test" in msg and len(prompts) == 1
+
+    s, prompts = _session(tmp_path, lambda p, n: "did it", test_command="python3 -m pytest -q")
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert code_ext.UNVERIFIED in msg and "found no tests" in msg
+
+
+def test_plan_flag_adds_a_planning_turn(code_ext, tmp_path):
+    s, prompts = _session(tmp_path, lambda p, n: "ok")
+    code_ext._run_pipeline(s, "--plan --no_test add a feature")
+    assert len(prompts) == 2
+    assert "Do not change any files yet" in prompts[0] and "REQUEST:\nadd a feature" in prompts[0]
+    assert prompts[1].startswith("Now carry out your plan.")
+
+
+def test_agent_that_changes_nothing_is_nudged_once_then_stopped(code_ext, tmp_path):
+    (tmp_path / "a.py").write_text("x = 1\n")
+    _git_init(tmp_path)
+    s, prompts = _session(tmp_path, lambda p, n: "I would edit a.py")
+    msg = code_ext._run_pipeline(s, "--no_test change x")
+    assert "did not change any files" in msg
+    assert len(prompts) == 2 and prompts[1].startswith("No files in the project have changed")
+
+    def agent(prompt, n):
+        if n == 2:
+            (tmp_path / "a.py").write_text("x = 2\n")
+        return "edited a.py"
+
+    s, prompts = _session(tmp_path, agent)
+    msg = code_ext._run_pipeline(s, "--no_test change x")
+    assert "Change made." in msg and "a.py" in msg.split("Changed files:")[1]
+
+
+def test_deleting_existing_tests_is_a_failure_the_agent_must_undo(code_ext, tmp_path):
+    (tmp_path / "test_a.py").write_text("def test_ok():\n    assert True\n")
+    (tmp_path / "a.py").write_text("x = 1\n")
+    _git_init(tmp_path)
+
+    def agent(prompt, n):
+        if n == 1:
+            (tmp_path / "a.py").write_text("x = 2\n")
+            (tmp_path / "test_a.py").unlink()
+        elif n == 2:
+            subprocess.run(["git", "-C", str(tmp_path), "checkout", "--", "test_a.py"], check=True)
+        return "ok"
+
+    s, prompts = _session(tmp_path, agent, test_command=f"{PY} -c pass")
+    msg = code_ext._run_pipeline(s, "change x")
+    assert "Done: tests pass after 1 fix attempt(s)" in msg
+    assert "test_a.py" in prompts[1] and "git checkout" in prompts[1]
+
+    def deleter(prompt, n):
+        (tmp_path / "a.py").write_text(f"x = {n + 5}\n")
+        (tmp_path / "test_a.py").unlink(missing_ok=True)
+        return "ok"
+
+    s, prompts = _session(tmp_path, deleter, test_command=f"{PY} -c pass", fix_attempts_max=1)
+    msg = code_ext._run_pipeline(s, "change x")
+    assert "FAILED: existing test files were deleted (test_a.py)" in msg
+
+
+# --- registration ---------------------------------------------------------------------
+
+
+def test_load_and_run_through_a_real_session(monkeypatch):
+    from tests.harness import build_test_session
+
+    _app, session = build_test_session(monkeypatch, verbose=0)
+    session.execute_line(f"/load {_EXT}")
+    assert "/code" in session._repl_extension_commands
+    out = session.execute_line("/code")
+    assert "Usage" in str(out)
+
+
+def test_one_run_at_a_time_per_session(code_ext, tmp_path):
+    seen = []
+
+    def agent(prompt, n):
+        seen.append(code_ext._cmd_code(holder["s"], "--no_test nested").output)
+        return "done"
+
+    holder = {}
+    holder["s"], _ = _session(tmp_path, agent)
+    out = code_ext._cmd_code(holder["s"], "--no_test outer").output
+    assert "already running" in seen[0] and "Change made" in out

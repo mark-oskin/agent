@@ -32,12 +32,12 @@ This is **not** the same as **`/load`** (which registers Python extensions for t
 
 The shipped **`extensions/code.py`** pipeline reads **`code_pipeline`** under `extensions`. Keys include (defaults are in the extension module if unset):
 
-- `code_test_max` (3), `design_review_max` (3), `inner_round_max` (2), `parse_fail_max` (4), `user_ask_max_len` (8000)
+- `fix_attempts_max` (3), `test_command` (empty: detect), `test_timeout` (300), `test_output_max` (4000), `user_ask_max_len` (8000)
 
 Example:
 
 ```text
-/set extensions code_pipeline set code_test_max 8
+/set extensions code_pipeline set fix_attempts_max 5
 /set save
 ```
 

@@ -1,9 +1,11 @@
 ---
 title: Code pipeline extension (/code)
-description: Designer → coder → reviewer → tester pipeline loaded from extensions/code.py; TUI multi-lane vs single-lane.
+description: /code makes a code change with one agent, then runs the project tests and sends failures back until they pass.
 ---
 
-# Code pipeline extension (`/code`)
+# Code extension (`/code`)
+
+`/code` asks the agent to make a code change, then **runs the project's tests itself** and sends any failures back to the agent until they pass. One agent does the work in the current conversation; the extension, not the model, decides whether the tests passed.
 
 Load with:
 
@@ -11,70 +13,85 @@ Load with:
 /load extensions/code.py
 ```
 
-Use an **absolute path** if your session cwd is not the repository root. In **agent_tui**, you can pin the pipeline to the **current lane only** with:
-
-```text
-/load extensions/code.py --single_lane
-```
-
-That skips post-load **`/fork_background`** helper lanes when the host exposes fork/delegate hooks; the pipeline uses `execute_line` on the current session.
+Use an **absolute path** if your session cwd is not the repository root. It works the same in the plain REPL and in each `agent_tui` lane.
 
 ---
 
 ## What it does
 
-High-level flow (from the module docstring):
+```text
+/code <description of the change>
+```
 
-1. **Multi-lane (`agent_tui.py`):** When `python_fork_background_agent` and `python_delegate_line` are both set, the extension can fork background lanes (designer, coder, reviewer, tester) and delegate steps — unless **`--single_lane`** was used on `/load`.
+1. The agent makes the change with its tools, adding or updating tests.
+2. The extension runs the test command in the session working directory (`/cd`).
+3. If the tests fail, their output goes back to the agent to fix, and the tests run again: up to `fix_attempts_max` times (default 3).
+4. The final report says one of:
+   - **`Done: tests pass`**: the test command exited 0.
+   - **`WARNING: unverified`**: no test command was found, the tests found nothing to run, or `--no_test` was used.
+   - **`FAILED`**: tests still fail after the last fix attempt (the last output is shown).
 
-2. **Single-lane (plain `agent` REPL or TUI with `--single_lane`):** The whole pipeline runs on the **current** conversation via `execute_line` (no `/fork` for pipeline steps).
+Two guards for small models, both in git work trees only:
 
-3. **Step prompts** are self-contained and short: the role's instructions, the working directory, a git snapshot, the task, and how to finish. They work the same in native and JSON tool-call modes.
+- If the agent replies without changing any file, it is asked once to make the change; if still nothing changes, `/code` stops.
+- If the agent deletes an existing test file, that counts as a failure and the agent is told to restore it.
 
-4. **Verdict:** every step's reply ends with two lines that the orchestrator reads:
-
-   ```text
-   VERDICT: PASS or FAIL
-   SUMMARY: a few lines on what was done or found
-   ```
-
-   Parsing is forgiving (case, bold markers, a missing `SUMMARY:` label). A reply with no verdict gets one short follow-up asking for it.
-
-5. **Limits:** 3 test cycles (`code_test_max`), 3 review rounds per cycle (`design_review_max`), 2 tries per step (`inner_round_max`). Override with `/set extensions code_pipeline set <key> <value>` then `/set save`.
-
-6. **Git snapshot:** each step gets `git status -sb` and `git diff --stat` from `session_cwd` when it is a git repository. Roles read the diff itself with their tools.
-
-7. **No tests:** when the project has no tests and the tester could not check the change another way, the tester passes with `WARNING: no tests were run`, and the final report says the change is unverified.
+The request keeps its line breaks, so multi-line descriptions and pasted code reach the agent intact.
 
 ---
 
-## `/code` usage
+## Flags
 
-Leading flags (any combination, before the description):
+Before the description, in any order:
 
 | Flag | Effect |
 |------|--------|
-| `--skip_design` | Work directly from the request; after a **tester** failure the designer writes a plan from the test output. |
-| `--skip_review` | Skip the reviewer step. |
-| `--skip_test` | Skip the tester step. |
-
-Example:
+| `--plan` | Add a planning turn first (the agent lists steps without changing files), for larger changes. |
+| `--test "<command>"` | Use this test command for this run. |
+| `--no_test` | Do not run tests; the result is reported as unverified. |
 
 ```text
-/code --skip_design --skip_test implement logging in server.py
+/code --test "pytest -q tests/unit" add retry with backoff to fetch()
 ```
-
-The request keeps its line breaks, so multi-line descriptions and pasted code reach the roles intact.
-
-Only **one** pipeline run at a time; a second `/code` while busy returns a short “already running” message.
 
 ---
 
-## Load documentation in the REPL
+## How the test command is chosen
 
-This file implements **`describe_repl_load_options()`** for `/load extensions/code.py --help` (or `/load info extensions/code.py`). Summary of load flags:
+First match wins:
 
-- **`--single_lane`** — When the host exposes fork/delegate hooks, run the `/code` pipeline on the current session only (no `/fork_background` helper lanes). Ignored if the host is already single-lane.
+1. `--test "<command>"`
+2. The `test_command` setting
+3. Detection from the project files:
+
+   | Found | Command |
+   |-------|---------|
+   | `test_*.py` or `*_test.py` files | `uv run pytest -q` when `uv.lock` exists, otherwise `python3 -m pytest -q` |
+   | `package.json` with a real `test` script | `npm test` |
+   | `Cargo.toml` | `cargo test` |
+   | `go.mod` | `go test ./...` |
+   | `Makefile` with a `test:` target | `make test` |
+
+4. Asking the agent for the command (it may answer `NONE`).
+
+---
+
+## Settings
+
+```text
+/set extensions code_pipeline set <key> <value>
+/set save
+```
+
+| Key | Default | Meaning |
+|-----|---------|---------|
+| `fix_attempts_max` | 3 | Times test failures are sent back to the agent. |
+| `test_command` | (empty) | Test command for every run; empty means detect. |
+| `test_timeout` | 300 | Seconds allowed for one test run. |
+| `test_output_max` | 4000 | Characters of test output shown to the agent (the end is kept). |
+| `user_ask_max_len` | 8000 | Longest request accepted. |
+
+One `/code` runs at a time per session.
 
 ---
 

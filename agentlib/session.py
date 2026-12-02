@@ -295,8 +295,6 @@ class AgentSession:
         self._repl_extension_completers: dict[str, Callable[..., list[str]]] = {}
         self._repl_extensions_loaded: list[_LoadedReplExtension] = []
         self._repl_post_load_depth = 0
-        # ``/load … --single_lane`` for ``extensions/code.py``: run the /code pipeline on this session only.
-        self.repl_code_extension_single_lane = False
 
         self.python_fork_agent = python_fork_agent
         self.python_fork_background_agent = python_fork_background_agent
@@ -456,9 +454,6 @@ class AgentSession:
         self._rebind_session_fs_tools()
         self.repl_last_user_query = parent.repl_last_user_query
         self.repl_last_assistant_answer = parent.repl_last_assistant_answer
-        self.repl_code_extension_single_lane = bool(
-            getattr(parent, "repl_code_extension_single_lane", False)
-        )
         self._repl_extensions_loaded = copy.deepcopy(parent._repl_extensions_loaded)
         self._repl_extension_commands = dict(parent._repl_extension_commands)
         self._repl_extension_completers = dict(parent._repl_extension_completers)
@@ -1711,14 +1706,6 @@ class AgentSession:
                     lines.append("  " + ln)
         return "\n".join(lines) + "\n"
 
-    def _repl_sync_code_extension_lane_mode(self) -> None:
-        """Set ``repl_code_extension_single_lane`` from the most recently loaded extension that registers ``/code``."""
-        self.repl_code_extension_single_lane = False
-        for rec in reversed(self._repl_extensions_loaded):
-            if "/code" in rec.command_keys:
-                self.repl_code_extension_single_lane = "single_lane" in rec.load_flags
-                return
-
     def _repl_unwind_extension_commands(self, keys: tuple[str, ...]) -> None:
         for k in keys:
             self._repl_extension_commands.pop(k, None)
@@ -1733,7 +1720,6 @@ class AgentSession:
         self._repl_extensions_loaded.clear()
         self._repl_extension_commands.clear()
         self._repl_extension_completers.clear()
-        self.repl_code_extension_single_lane = False
 
     def _repl_drop_loaded_extension_path(self, resolved_path: Path) -> int:
         """Unload extension records that match ``resolved_path`` (same file re-``/load``ed).
@@ -1749,7 +1735,6 @@ class AgentSession:
             else:
                 kept.append(rec)
         self._repl_extensions_loaded = kept
-        self._repl_sync_code_extension_lane_mode()
         return n_before - len(kept)
 
     def _repl_run_post_load_lines(self, lines: list[str]) -> None:
@@ -1930,7 +1915,6 @@ class AgentSession:
             post = register_fn(self, reg)
         except BaseException:
             self._repl_unwind_extension_commands(tuple(dict.fromkeys(reg.command_keys())))
-            self._repl_sync_code_extension_lane_mode()
             sys.modules.pop(module_name, None)
             sink_print_compat(traceback.format_exc())
             return SessionLineResult()
@@ -1942,7 +1926,6 @@ class AgentSession:
             post_lines = [str(x) for x in post if str(x).strip()]
         else:
             self._repl_unwind_extension_commands(tuple(dict.fromkeys(reg.command_keys())))
-            self._repl_sync_code_extension_lane_mode()
             sys.modules.pop(module_name, None)
             sink_print_compat("/load: register_repl must return None, str, or list[str].")
             return SessionLineResult()
@@ -1951,7 +1934,6 @@ class AgentSession:
         self._repl_extensions_loaded.append(
             _LoadedReplExtension(module_name, str(path), keys, help_chunks=help_chunks, load_flags=load_flags)
         )
-        self._repl_sync_code_extension_lane_mode()
         sink_print_compat(f"/load: registered extension from {str(path)!r} ({len(keys)} command(s)).")
         if post_lines:
             self._repl_run_post_load_lines(post_lines)
@@ -2949,10 +2931,9 @@ class AgentSession:
                 "  /set extensions <id> show\n"
                 "  /set extensions <id> set <key> <value>\n"
                 "  /set extensions <id> unset <key>\n"
-                "Example: /set extensions code_pipeline set code_test_max 8\n"
+                "Example: /set extensions code_pipeline set fix_attempts_max 5\n"
                 "Valid keys depend on each extension (e.g. ``extensions/code.py`` documents "
-                "``code_pipeline`` keys such as design_review_max, code_test_max, inner_round_max, "
-                "parse_fail_max, user_ask_max_len).\n"
+                "``code_pipeline`` keys such as fix_attempts_max, test_command, test_timeout).\n"
                 "Use /set save to persist."
             )
             return SessionLineResult()

@@ -15,7 +15,7 @@ These pages complement [README.md](../README.md) with deeper, website-style guid
 | [REPL extensions](repl-extensions.md) | `/load`, `/unload`, `/extensions`, `/tokens`, extension API sketch |
 | [REPL session & context](repl-session.md) | `/cd`, `/context`, `/load_context`, `/save_context`, `/source`, JSON bundle format |
 | [Queue toolset and `/queue`](queue.md) | Named FIFO lists for the model and optional REPL commands |
-| [Code pipeline extension](code-extension.md) | `/load extensions/code.py`, `/code`, multi-lane vs single-lane |
+| [Code extension (`/code`)](code-extension.md) | `/load extensions/code.py`: make a change, run the tests, fix failures until they pass |
 | [`/while` loop](while-repl.md) | Model-judged condition loop, `--max`, comma-separated body prompts |
 | [Extension settings (`/set extensions`)](extension-settings.md) | Prefs keys under `extensions.<id>` (e.g. `code_pipeline`), `/set save` minimal vs full |
 | [Settings (`/set`, `/settings`)](settings-repl.md) | Topic map: tools, primary LLM, context manager, templates, `save` — use `/set help` for full syntax |

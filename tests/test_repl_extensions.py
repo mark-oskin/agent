@@ -237,13 +237,3 @@ def test_repl_load_help_trailing_tokens_warn(monkeypatch):
     out = buf.getvalue()
     assert "tokens after --help are ignored" in out
     assert "TEST_EXT_LOAD_OPTIONS_LINE" in out
-
-
-def test_load_code_py_single_lane_updates_session_flag(monkeypatch):
-    _app, session = build_test_session(monkeypatch, verbose=0)
-    session.execute_line(f"/load {_CODE_EXT} --single_lane")
-    assert session.repl_code_extension_single_lane is True
-    session.execute_line(f"/load {_CODE_EXT}")
-    assert session.repl_code_extension_single_lane is False
-    session.execute_line("/unload")
-    assert session.repl_code_extension_single_lane is False
