@@ -35,8 +35,8 @@ def test_queue_toolset_in_default_tools_dir():
 
 
 def test_fifo_remove_and_peek():
-    assert Q.queue_add("a", "1").startswith("list_add")
-    assert Q.queue_add("a", "2").startswith("list_add")
+    assert Q.queue_add("a", "1").startswith("Added to list")
+    assert Q.queue_add("a", "2").startswith("Added to list")
     assert Q.queue_peek("a") == "1"
     assert Q.queue_remove("a") == "1"
     assert Q.queue_peek("a") == "2"
@@ -67,11 +67,13 @@ def test_save_load_roundtrip(tmp_path):
 
 
 def test_tool_handlers_coerce_params():
-    assert Q.tool_list_add({"listname": "L", "data": "hi"}).startswith("list_add")
+    assert Q.tool_list_add({"listname": "L", "data": "hi"}).startswith("Added to list")
     assert Q.tool_list_remove({"name": "L"}) == "hi"
     assert Q.tool_list_length({"name": "L"}) == "0"
-    out = Q.tool_list_names({})
-    assert "no lists" in out.lower() or "list_names" in out
+    assert Q.tool_list_add({"list": "L", "item": "x"}).startswith("Added to list")
+    assert Q.tool_list_names({}) == "L\t1"
+    Q.reset_queues_for_testing()
+    assert "no lists" in Q.tool_list_names({}).lower()
 
 
 def test_load_rejects_non_array(tmp_path):

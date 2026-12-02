@@ -4,6 +4,12 @@ import tempfile
 from typing import Optional
 
 
+def _as_bool(v: object) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "y", "on")
+    return bool(v)
+
+
 def run_applescript(params: dict) -> str:
     """
     Run arbitrary AppleScript via macOS `osascript`.
@@ -15,8 +21,8 @@ def run_applescript(params: dict) -> str:
     if not script:
         return "AppleScript tool error: missing required parameter: script"
 
-    echo_script = bool(p.get("echo_script", False))
-    use_temp_file = bool(p.get("use_temp_file", False))
+    echo_script = _as_bool(p.get("echo_script", False))
+    use_temp_file = _as_bool(p.get("use_temp_file", False))
 
     timeout_ms: Optional[int]
     try:
@@ -66,13 +72,15 @@ def run_applescript(params: dict) -> str:
         lines.append("STDOUT:\n" + out)
     if err:
         lines.append("STDERR:\n" + err)
-    lines.append(f"(exit {r.returncode})")
+    if not out and not err:
+        lines.append("(no output)")
+    lines.append(f"Exit code: {r.returncode} ({'success' if r.returncode == 0 else 'failed'})")
     return "\n".join(lines)
 
 
 TOOLSET = {
     "name": "applescript",
-    "description": "Run arbitrary AppleScript (macOS `osascript`). Side effects.",
+    "description": "Control macOS apps by running AppleScript.",
     "triggers": [
         "applescript",
         "osascript",
@@ -85,25 +93,35 @@ TOOLSET = {
     "tools": [
         {
             "id": "run_applescript",
-            "description": "Run arbitrary AppleScript via `osascript -e`.",
-            "aliases": ("applescript", "osascript", "run applescript"),
-            "params": {
-                "script": "AppleScript source code (string)",
-                "timeout_ms": "optional: execution timeout in milliseconds (default 20000)",
-                "echo_script": "optional: include SCRIPT: block in tool output (default false)",
-                "use_temp_file": "optional: run script via temp .applescript file for better error line/column (default false)",
-            },
-            "prompt_doc": (
-                "run_applescript — parameters.script (AppleScript source code string); "
-                "optional parameters.timeout_ms (integer, default 20000), echo_script (bool), use_temp_file (bool). "
-                "Date/time rule: for a specific clock time on a calendar day (e.g. today at HH:MM), "
-                "do not add hours to `current date`—that offsets from now. "
-                "Set hours, minutes, and seconds on the target date explicitly (e.g. assign `current date` to a variable, "
-                "then set `hours of`, `minutes of`, `seconds of` on it)."
+            "description": (
+                "Run AppleScript on this Mac to control apps (Finder, Mail, Calendar, Safari and others). "
+                "It really performs the actions in the script. "
+                "For a clock time on a given day, take current date into a variable and set its hours, "
+                "minutes and seconds; do not add hours to current date."
             ),
-            "returns": "Command-like output with stdout/stderr and exit code.",
+            "aliases": ("applescript", "osascript", "run applescript"),
+            "parameters_schema": {
+                "type": "object",
+                "properties": {
+                    "script": {"type": "string", "description": "The AppleScript source to run."},
+                    "timeout_ms": {
+                        "type": "integer",
+                        "description": "Stop the script after this many milliseconds. Default 20000.",
+                    },
+                    "use_temp_file": {
+                        "type": "boolean",
+                        "description": "true: run from a file so errors report line numbers. Default false.",
+                    },
+                    "echo_script": {
+                        "type": "boolean",
+                        "description": "true: include the script in the result. Default false.",
+                    },
+                },
+                "required": ["script"],
+                "additionalProperties": True,
+            },
+            "returns": "The script's output and errors, ending with: Exit code: N (success or failed).",
             "handler": run_applescript,
         }
     ],
 }
-

@@ -100,7 +100,9 @@ def test_stream_answer_rewrite_resets_draft(monkeypatch):
 def test_merge_stream_content_cumulative_only():
     assert merge_stream_content("2 + 2 = ", "2 + 2 = 4") == "2 + 2 = 4"
     assert merge_stream_content("2 + 2 = 4", "2 + 2 = 4") == "2 + 2 = 4"
-    assert merge_stream_content("Hello", "Hel") == "Hello"
+    # A chunk that happens to match the start of the buffer is new text, never a duplicate.
+    assert merge_stream_content("Hello", "Hel") == "HelloHel"
+    assert merge_stream_content("- one\n", "- ") == "- one\n- "
     # Must not drop JSON substrings that repeat inside partial tool-call bodies.
     acc = '{"action":"tool_call","tool":"search_web"'
     chunk = "tool_call"
@@ -293,3 +295,48 @@ def test_merge_hosted_stream_accumulates_answer(monkeypatch):
     assert streamed is True
     answer_events = [e for e in emitted if e.get("type") == "answer"]
     assert answer_events[-1]["text"] == "Hi"
+
+
+def test_token_stream_with_nested_object_is_not_corrupted():
+    """Regression: the token ``{"`` of a nested object was dropped as a 'prefix' of the buffer."""
+    tokens = ['{"', "action", '":"', "tool", "_call", '","', "tool", '":"', "list", "_add", '","',
+              "parameters", '":', ' {"', "listname", '":"', "fruit", '","', "data", '":"', "apple", '"}}']
+    for variant in (tokens, [t.strip() if t == ' {"' else t for t in tokens]):
+        acc = ""
+        for t in variant:
+            acc = merge_stream_content(acc, t)
+        assert acc == "".join(variant)
+        import json
+
+        assert json.loads(acc)["parameters"] == {"listname": "fruit", "data": "apple"}
+
+
+def test_plain_text_stream_keeps_repeated_tokens():
+    acc = ""
+    for t in ["I", " think", " ", "I", " am", "\n", "{", "x", "}", "\n", "{", "y", "}"]:
+        acc = merge_stream_content(acc, t)
+    assert acc == "I think I am\n{x}\n{y}"
+
+
+def test_runaway_generation_detection():
+    r = llm_streaming.runaway_generation_reason
+    assert r("") is None
+    assert r("A normal answer.\n\n" + "word " * 50) is None
+    assert r("| a | b |\n|" + "-" * 300 + "|\n| 1 | 2 |") is None  # a table rule is not a loop
+    assert "blank" in r('{"action":"answer","answer":"hi"}' + "\n" * 500)
+    assert "repeating" in r("Start. " + "I will now check the file. " * 100)
+    assert "repeating" in r("x" + "ab" * 1000)
+
+
+def test_stream_is_stopped_when_generation_runs_away():
+    import json
+
+    def lines():
+        yield json.dumps({"message": {"content": '{"action":"answer","answer":"hi"}'}})
+        for _ in range(100000):
+            yield json.dumps({"message": {"content": "\n \n"}})
+
+    it = lines()
+    msg, _usage, _ = llm_streaming.merge_stream_message_chunks(it, agent_stream_thinking_enabled=lambda: False)
+    assert msg["content"] == '{"action":"answer","answer":"hi"}'
+    assert sum(1 for _ in it) > 90000  # stopped early: most of the stream was never read

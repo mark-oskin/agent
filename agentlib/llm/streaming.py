@@ -190,36 +190,44 @@ def ollama_usage_from_chat_response(data: dict) -> Optional[dict]:
     return out or None
 
 
+# A cumulative re-send only counts once the buffer is this long: shorter prefixes occur in
+# ordinary token streams (the buffer ``{"`` followed by the token ``{"`` of a nested object).
+_CUMULATIVE_MIN_CHARS = 8
+_AGENT_OBJECT_START = re.compile(r'^\s*\{\s*"action"')
+
+
 def merge_stream_content(acc: str, chunk: str) -> str:
     """
-    Merge streamed LLM message fragments (JSON bodies, thinking text).
+    Merge one streamed fragment into the accumulated message text.
 
-    Conservative rules only — do not drop chunks that happen to appear as
-    substrings elsewhere in partial JSON (e.g. ``tool_call``).
+    Streams are token deltas, so the default is plain concatenation. A chunk must never be
+    dropped or allowed to replace the buffer just because it resembles the start of it: the
+    token ``{"`` opening a nested object, a repeated word, or a second ``- `` bullet all do.
 
-    When the model starts a fresh ``{...}`` object instead of extending ``acc``,
-    replace the buffer rather than concatenating (avoids glued JSON in Draft extract).
+    Two exceptions, each needing strong evidence:
+
+    - cumulative senders: the chunk repeats the whole buffer (at least
+      ``_CUMULATIVE_MIN_CHARS`` long) and may extend it;
+    - a restart: the chunk begins a new agent object (``{"action"...``) after earlier text.
     """
     if not chunk:
         return acc
     if not acc:
         return chunk
-    if chunk.startswith(acc):
+    if len(acc) >= _CUMULATIVE_MIN_CHARS and chunk.startswith(acc):
         return chunk
-    if acc.startswith(chunk):
-        return acc
     if _stream_content_is_fresh_json_object(acc, chunk):
         return chunk
     return acc + chunk
 
 
 def _stream_content_is_fresh_json_object(acc: str, chunk: str) -> bool:
-    """True when ``chunk`` begins a new top-level JSON object, not a continuation of ``acc``."""
+    """True when ``chunk`` restarts the reply with a new agent object instead of continuing ``acc``."""
     if not acc or not chunk:
         return False
-    if chunk.startswith(acc) or acc.startswith(chunk):
+    if len(acc) >= _CUMULATIVE_MIN_CHARS and chunk.startswith(acc):
         return False
-    return chunk.lstrip().startswith("{")
+    return bool(_AGENT_OBJECT_START.match(chunk))
 
 
 def merge_visible_answer_text(acc: str, chunk: str) -> str:
@@ -432,6 +440,34 @@ def _apply_content_chunk(
     _emit_visible_answer_delta(acc_content, state, stream_user_visible=stream_user_visible)
 
 
+_RUNAWAY_CHECK_EVERY = 64
+_RUNAWAY_BLANK_CHARS = 400
+_RUNAWAY_REPEAT_CHARS = 1500
+_RUNAWAY_UNIT_MAX = 80
+
+
+def runaway_generation_reason(text: str) -> Optional[str]:
+    """Why ``text`` looks like a generation that will never finish, or None.
+
+    Two patterns: a long tail of nothing but whitespace (seen with ``format: json``), and a
+    tail made of one short unit repeated over and over.
+    """
+    t = text or ""
+    if len(t) - len(t.rstrip()) >= _RUNAWAY_BLANK_CHARS:
+        return "it was producing only blank output"
+    if len(t) < _RUNAWAY_REPEAT_CHARS:
+        return None
+    tail = t[-_RUNAWAY_REPEAT_CHARS:]
+    for unit in range(1, _RUNAWAY_UNIT_MAX + 1):
+        piece = tail[-unit:]
+        if not piece.strip():
+            continue
+        reps = _RUNAWAY_REPEAT_CHARS // unit
+        if tail.endswith(piece * reps):
+            return "it was repeating the same text over and over"
+    return None
+
+
 def merge_stream_message_chunks(
     lines_iter,
     *,
@@ -449,6 +485,8 @@ def merge_stream_message_chunks(
     thinking_started = False
     done_thinking_banner_printed = False
     saw_done = False
+    stopped_runaway = False
+    chunks_seen = 0
     vis = _VisibleStreamState(cpt_estimator=chars_per_token_estimator)
     for line in lines_iter:
         if not line:
@@ -509,7 +547,18 @@ def merge_stream_message_chunks(
                 usage = u
             _emit_gen_rate(vis, stream_user_visible=stream_user_visible)
             break
-    if not saw_done:
+        chunks_seen += 1
+        if chunks_seen % _RUNAWAY_CHECK_EVERY == 0:
+            why = runaway_generation_reason(acc["content"]) or runaway_generation_reason(acc["thinking"])
+            if why:
+                # Leaving the loop closes the HTTP response, which stops the generation. Without
+                # this the model keeps going until its context is full, which takes minutes and
+                # holds up every other request to the Ollama server.
+                sink_emit({"type": "warning", "text": f"Stopped the model: {why}."})
+                acc["content"] = acc["content"].rstrip()
+                stopped_runaway = True
+                break
+    if not saw_done and not stopped_runaway:
         sink_emit(
             {
                 "type": "warning",

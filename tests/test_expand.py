@@ -668,7 +668,9 @@ def test_system_prompt_includes_plugin_tools_when_enabled():
         None, {"search_web", "fetch_page", "run_applescript"}
     )
     assert "Tools:\n- " in si
-    assert "run_applescript — parameters.script" in si
+    assert "- run_applescript: Run AppleScript on this Mac" in si
+    assert "script (string): The AppleScript source to run" in si
+    assert "parameters." not in si
     # Only enabled tools are named.
     assert "run_command" not in si and "use_git" not in si
 

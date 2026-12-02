@@ -20,6 +20,7 @@ from agentlib.llm.tool_schemas import (
     SECOND_OPINION_TOOL_ID,
     deliverable_full_document_user_content,
     garbled_answer_user_content,
+    malformed_tool_call_user_content,
     invalid_agent_response_user_content,
     missing_answer_field_user_content,
     second_opinion_limit_user_content,
@@ -255,6 +256,7 @@ def run_agent_conversation_turn(
     last_call_fp: Optional[str] = None
     same_call_streak = 0
     ask_user_calls = 0
+    malformed_tool_calls = 0
     reviewed_tool_need = False
     saw_strong_web_result = False
     answered = False
@@ -325,6 +327,27 @@ def run_agent_conversation_turn(
                     raw_ollama_msg,
                     response_text,
                     truncated_json_recovery_user_content(
+                        tool_call_mode=tool_call_mode, primary_profile=primary_profile
+                    ),
+                    native_transport=native_transport,
+                )
+                continue
+            if response_data.get(_agent_json_mod.MALFORMED_TOOL_CALL_KEY):
+                malformed_tool_calls += 1
+                if malformed_tool_calls > 2:
+                    final_answer = (
+                        "The model kept sending a tool call that could not be read, so nothing "
+                        "was run. Try the request again."
+                    )
+                    sink_emit({"type": "error", "text": final_answer})
+                    answered = True
+                    break
+                sink_emit({"type": "warning", "text": "The model sent a malformed tool call; asking it to send it again."})
+                _transcript_append_assistant_user(
+                    messages,
+                    raw_ollama_msg,
+                    response_text,
+                    malformed_tool_call_user_content(
                         tool_call_mode=tool_call_mode, primary_profile=primary_profile
                     ),
                     native_transport=native_transport,

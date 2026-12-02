@@ -25,7 +25,6 @@ NATIVE_CORE_TOOL_IDS: frozenset[str] = frozenset(
         "find_files",
         "task_list",
         "ask_user",
-        "run_applescript",
         "download_file",
         "session_command",
     }
@@ -335,17 +334,6 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "required": ["command"],
         "additionalProperties": False,
     },
-    "run_applescript": {
-        "type": "object",
-        "properties": {
-            "script": {"type": "string", "description": "AppleScript source code."},
-            "timeout_ms": {"type": "integer", "description": "Timeout in milliseconds (default 20000)."},
-            "echo_script": {"type": "boolean", "description": "Include script in tool output."},
-            "use_temp_file": {"type": "boolean", "description": "Run via temp .applescript file."},
-        },
-        "required": ["script"],
-        "additionalProperties": False,
-    },
     "download_file": {
         "type": "object",
         "properties": {
@@ -622,6 +610,20 @@ def truncated_json_recovery_user_content(*, tool_call_mode: str, primary_profile
     return (
         "Your last message was cut off (the JSON object was not closed). "
         "Send it again as one complete JSON object and nothing else."
+    )
+
+
+def malformed_tool_call_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
+    if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
+        return (
+            "Your last message was a tool call written as text, and it was not valid, so nothing "
+            "was run. Make the tool call again, or reply to the user in plain text."
+        )
+    return (
+        "Your last message was a tool call but its JSON was not valid, so nothing was run. "
+        "Send it again as one valid JSON object and nothing else: "
+        '{"action":"tool_call","tool":"TOOL_NAME","parameters":{"name":"value"}}. '
+        "Check that every brace and quote is closed."
     )
 
 

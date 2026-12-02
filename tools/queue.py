@@ -38,20 +38,20 @@ def queue_add(name: str, data: str) -> str:
     name = _norm_listname(name)
     data = scalar_to_str(data, "")
     if not name:
-        return "list_add error: list name is empty."
+        return "Error: list name is empty."
     if not data:
-        return "list_add error: data is empty."
+        return "Error: data is empty."
     with _LOCK:
         d = _STORE.setdefault(name, deque())
         d.append(data)
         n = len(d)
-    return f"list_add: appended to {name!r} (length {n})."
+    return f"Added to list {name!r} (length {n})."
 
 
 def queue_remove(name: str) -> str:
     name = _norm_listname(name)
     if not name:
-        return "queue_remove error: list name is empty."
+        return "Error: list name is empty."
     with _LOCK:
         d = _STORE.get(name)
         if not d:
@@ -63,7 +63,7 @@ def queue_remove(name: str) -> str:
 def queue_peek(name: str) -> str:
     name = _norm_listname(name)
     if not name:
-        return "queue_peek error: list name is empty."
+        return "Error: list name is empty."
     with _LOCK:
         d = _STORE.get(name)
         if not d:
@@ -75,7 +75,7 @@ def queue_peek(name: str) -> str:
 def queue_length(name: str) -> str:
     name = _norm_listname(name)
     if not name:
-        return "queue_length error: list name is empty."
+        return "Error: list name is empty."
     with _LOCK:
         d = _STORE.get(name)
         n = len(d) if d else 0
@@ -85,11 +85,11 @@ def queue_length(name: str) -> str:
 def queue_clear(name: str) -> str:
     name = _norm_listname(name)
     if not name:
-        return "queue_clear error: list name is empty."
+        return "Error: list name is empty."
     with _LOCK:
         had = name in _STORE and len(_STORE[name]) > 0
         _STORE[name] = deque()
-    return f"queue_clear: list {name!r} emptied." if had else f"queue_clear: list {name!r} was already empty."
+    return f"List {name!r} emptied." if had else f"List {name!r} was already empty."
 
 
 def queue_all_stats() -> str:
@@ -100,8 +100,8 @@ def queue_all_stats() -> str:
         for nm in names:
             rows.append(f"{nm}\t{len(_STORE[nm])}")
     if not rows:
-        return "list_names: (no lists defined yet)."
-    return "list_names:\n" + "\n".join(rows)
+        return "No lists exist yet."
+    return "\n".join(rows)
 
 
 def format_show_lists() -> str:
@@ -118,9 +118,9 @@ def queue_save(name: str, path: str) -> str:
     name = _norm_listname(name)
     path = scalar_to_str(path, "").strip()
     if not name:
-        return "queue_save error: list name is empty."
+        return "Error: list name is empty."
     if not path:
-        return "queue_save error: filename is empty."
+        return "Error: filename is empty."
     with _LOCK:
         d = _STORE.get(name)
         items = list(d) if d else []
@@ -128,26 +128,26 @@ def queue_save(name: str, path: str) -> str:
         with open(path, "w", encoding="utf-8") as f:
             json.dump(items, f, ensure_ascii=False, indent=2)
     except OSError as e:
-        return f"queue_save error: {e}"
-    return f"queue_save: wrote {len(items)} item(s) from {name!r} to {path!r}."
+        return f"Error: {e}"
+    return f"Wrote {len(items)} item(s) from {name!r} to {path!r}."
 
 
 def queue_load(name: str, path: str) -> str:
     name = _norm_listname(name)
     path = scalar_to_str(path, "").strip()
     if not name:
-        return "queue_load error: list name is empty."
+        return "Error: list name is empty."
     if not path:
-        return "queue_load error: filename is empty."
+        return "Error: filename is empty."
     try:
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except OSError as e:
-        return f"queue_load error: could not read file: {e}"
+        return f"Error: could not read file: {e}"
     except json.JSONDecodeError as e:
-        return f"queue_load error: invalid JSON: {e}"
+        return f"Error: invalid JSON: {e}"
     if not isinstance(raw, list):
-        return "queue_load error: JSON root must be an array of strings."
+        return "Error: JSON root must be an array of strings."
     items: List[str] = []
     for i, x in enumerate(raw):
         if isinstance(x, str):
@@ -155,44 +155,45 @@ def queue_load(name: str, path: str) -> str:
         elif isinstance(x, (int, float, bool)):
             items.append(str(x))
         else:
-            return f"queue_load error: item at index {i} is not a string."
+            return f"Error: item at index {i} is not a string."
     with _LOCK:
         _STORE[name] = deque(items)
-    return f"queue_load: loaded {len(items)} item(s) into {name!r} from {path!r}."
+    return f"Loaded {len(items)} item(s) into {name!r} from {path!r}."
 
 
 # --- tool handlers (params dict) ---
 
 
-def tool_list_add(params: dict) -> str:
+def _first(params: dict, *keys: str) -> str:
     p = params if isinstance(params, dict) else {}
-    name = p.get("listname") if p.get("listname") is not None else p.get("name")
-    data = p.get("data") if p.get("data") is not None else p.get("value")
-    return queue_add(scalar_to_str(name, ""), scalar_to_str(data, ""))
+    for k in keys:
+        if p.get(k) is not None:
+            return scalar_to_str(p.get(k), "")
+    return ""
+
+
+def _list_name(params: dict) -> str:
+    return _first(params, "listname", "name", "list")
+
+
+def tool_list_add(params: dict) -> str:
+    return queue_add(_list_name(params), _first(params, "data", "value", "item", "text"))
 
 
 def tool_list_remove(params: dict) -> str:
-    p = params if isinstance(params, dict) else {}
-    name = p.get("listname") if p.get("listname") is not None else p.get("name")
-    return queue_remove(scalar_to_str(name, ""))
+    return queue_remove(_list_name(params))
 
 
 def tool_list_peek(params: dict) -> str:
-    p = params if isinstance(params, dict) else {}
-    name = p.get("listname") if p.get("listname") is not None else p.get("name")
-    return queue_peek(scalar_to_str(name, ""))
+    return queue_peek(_list_name(params))
 
 
 def tool_list_length(params: dict) -> str:
-    p = params if isinstance(params, dict) else {}
-    name = p.get("listname") if p.get("listname") is not None else p.get("name")
-    return queue_length(scalar_to_str(name, ""))
+    return queue_length(_list_name(params))
 
 
 def tool_list_clear(params: dict) -> str:
-    p = params if isinstance(params, dict) else {}
-    name = p.get("listname") if p.get("listname") is not None else p.get("name")
-    return queue_clear(scalar_to_str(name, ""))
+    return queue_clear(_list_name(params))
 
 
 def tool_list_names(params: dict) -> str:
@@ -200,66 +201,76 @@ def tool_list_names(params: dict) -> str:
     return queue_all_stats()
 
 
+_NAME_PROP = {"type": "string", "description": "Name of the list."}
+_NAME_ONLY_SCHEMA = {
+    "type": "object",
+    "properties": {"listname": _NAME_PROP},
+    "required": ["listname"],
+    "additionalProperties": True,
+}
+
 TOOLSET = {
     "name": "queue",
-    "description": "Global in-memory named FIFO lists (scratch storage between tool calls).",
+    "description": "Named first-in-first-out lists kept in memory, for holding items between steps.",
     "triggers": ["queue", "scratch", "fifo", "named list"],
     "tools": [
         {
             "id": "list_add",
-            "description": "Append a string to a named list (FIFO tail); same idea as /queue NAME add.",
+            "description": "Add one text item to the end of a named list. The list is created if it does not exist.",
             "aliases": ("list_put", "queue put", "enqueue"),
-            "prompt_doc": (
-                "list_add — parameters.listname (or name), parameters.data (or value) non-empty strings. "
-                "Appends to the global in-memory list (matches REPL ``/queue <name> add``)."
-            ),
+            "parameters_schema": {
+                "type": "object",
+                "properties": {
+                    "listname": _NAME_PROP,
+                    "data": {"type": "string", "description": "The text to add."},
+                },
+                "required": ["listname", "data"],
+                "additionalProperties": True,
+            },
+            "returns": "Confirmation with the new length.",
             "handler": tool_list_add,
         },
         {
             "id": "list_remove",
-            "description": "Remove and return the oldest item from a named list (FIFO head).",
-            "aliases": ("queue pop", "dequeue"),
-            "prompt_doc": (
-                "list_remove — parameters.listname (or name). Returns the next string or the literal "
-                f"{_EMPTY!r} if the list is missing or empty."
+            "description": (
+                f"Take the oldest item off a named list and return it. Returns {_EMPTY} when the list is empty."
             ),
+            "aliases": ("queue pop", "dequeue"),
+            "parameters_schema": _NAME_ONLY_SCHEMA,
+            "returns": f"The item text, or {_EMPTY}.",
             "handler": tool_list_remove,
         },
         {
             "id": "list_peek",
-            "description": "Return the oldest item without removing it.",
-            "aliases": ("queue peek",),
-            "prompt_doc": (
-                "list_peek — parameters.listname (or name). Returns the next string or "
-                f"{_EMPTY!r} if missing/empty."
+            "description": (
+                f"Return the oldest item of a named list without removing it. Returns {_EMPTY} when the list is empty."
             ),
+            "aliases": ("queue peek",),
+            "parameters_schema": _NAME_ONLY_SCHEMA,
+            "returns": f"The item text, or {_EMPTY}.",
             "handler": tool_list_peek,
         },
         {
             "id": "list_length",
-            "description": "Return the number of items in a named list (0 if missing).",
+            "description": "Return how many items a named list holds (0 if it does not exist).",
             "aliases": ("queue length", "list size"),
-            "prompt_doc": "list_length — parameters.listname (or name). Returns a decimal string count.",
+            "parameters_schema": _NAME_ONLY_SCHEMA,
+            "returns": "A number.",
             "handler": tool_list_length,
         },
         {
             "id": "list_clear",
-            "description": "Remove all items from a named list.",
+            "description": "Remove every item from a named list.",
             "aliases": ("queue clear", "empty list"),
-            "prompt_doc": "list_clear — parameters.listname (or name).",
+            "parameters_schema": _NAME_ONLY_SCHEMA,
             "handler": tool_list_clear,
         },
         {
             "id": "list_names",
-            "description": (
-                "Discovery: list every queue name and how many items it has (tab-separated lines); "
-                "same information as REPL ``/queue show lists``."
-            ),
+            "description": "Show every list and how many items it holds. Use it when you do not know the list names.",
             "aliases": ("list_all", "queue list", "show lists"),
-            "prompt_doc": (
-                "list_names — no parameters. Returns one line per list as ``name<TAB>length``, "
-                "or a short message if no lists exist. Use before list_add/list_remove when list names are unknown."
-            ),
+            "parameters_schema": {"type": "object", "properties": {}, "additionalProperties": True},
+            "returns": "One line per list: the name, a tab, the item count.",
             "handler": tool_list_names,
         },
     ],

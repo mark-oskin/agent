@@ -228,3 +228,48 @@ def test_same_call_repeated_is_stopped(monkeypatch):
     sess.execute_line("look")
     results = [str(m.get("content")) for m in sess.messages if "grep" in str(m.get("content")) or "Grep" in str(m.get("content"))]
     assert sum("Not run again" in r for r in results) == 2  # 3rd and 4th identical calls
+
+
+def test_broken_tool_call_json_is_salvaged_when_unambiguous(monkeypatch):
+    from agentlib import agent_json
+
+    _app, sess, _ = _scripted_session(monkeypatch, [])
+    known = frozenset({"grep", "write_file", "find_files"})
+    s = agent_json.salvage_broken_tool_call
+    # Missing brace and quote after "parameters":
+    assert s('{"action":"tool_call","tool":"grep","parameters":pattern":"abc","path":"."}}', known) == {
+        "action": "tool_call", "tool": "grep", "parameters": {"pattern": "abc", "path": "."}}
+    # Unclosed object; integer value.
+    assert s('{"action":"tool_call","tool":"find_files","parameters":{"pattern":"*.py","max_results":5', known)[
+        "parameters"] == {"pattern": "*.py", "max_results": 5}
+    # Not salvaged: unknown tool, undeclared parameter, missing required parameter, broken string.
+    assert s('{"action":"tool_call","tool":"nope","parameters":{"pattern":"x"}', known) is None
+    assert s('{"action":"tool_call","tool":"grep","parameters":{"pattern":"x","bogus":1}', known) is None
+    assert s('{"action":"tool_call","tool":"grep","parameters":{"path":"."}', known) is None
+    assert s('{"action":"tool_call","tool":"write_file","parameters":{"path":"a.txt","content":"unfinished', known) is None
+
+
+def test_malformed_tool_call_is_retried_not_shown_as_the_answer(monkeypatch, tmp_path):
+    import json
+
+    bad = '{"action":"tool_call","tool":"grep","parameters":{"pattern":"x","bogus":[1,2}}'
+    good = json.dumps({"action": "answer", "answer": "all done"})
+    _app, sess, _ = _scripted_session(monkeypatch, [bad, good])
+    out = sess.execute_line("write a file")
+    assert out["answer"] == "all done"
+    nudges = [str(m.get("content")) for m in sess.messages if m.get("role") == "user"]
+    assert any("so nothing was run" in n for n in nudges)
+
+    _app, sess, _ = _scripted_session(monkeypatch, [bad, bad, bad, bad])
+    out = sess.execute_line("write a file")
+    assert "could not be read" in out["answer"] and "tool_call" not in out["answer"]
+
+
+def test_salvaged_tool_call_runs(monkeypatch):
+    import json
+
+    bad = '{"action":"tool_call","tool":"grep","parameters":pattern":"zzz_nothing_here","path":"."}}'
+    _app, sess, _ = _scripted_session(monkeypatch, [bad, json.dumps({"action": "answer", "answer": "ok"})])
+    out = sess.execute_line("look")
+    assert out["answer"] == "ok"
+    assert any("zzz_nothing_here" in str(m.get("content")) and m.get("role") != "assistant" for m in sess.messages)

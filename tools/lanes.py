@@ -33,10 +33,15 @@ def _missing_host_msg() -> str:
 
 
 _CREATE_LANE_HINT = (
-    " To create a new lane, use session_command with command=\"/fork NAME\" "
-    '(e.g. command="/fork worker"). agent_send only targets existing lanes; '
-    'use session_command command="/list" to list lane names.'
+    " agent_send only reaches lanes that already exist. To list lane names, call session_command "
+    "with command /list. To create a lane, call session_command with command /fork NAME."
 )
+
+
+def _as_bool(v: object) -> bool:
+    if isinstance(v, str):
+        return v.strip().lower() in ("1", "true", "yes", "y", "on")
+    return bool(v)
 
 
 def _hint_if_unknown_lane(payload: dict) -> dict:
@@ -65,7 +70,7 @@ def agent_send(params: dict) -> str:
     p = params or {}
     agent = str(p.get("agent") or "").strip()
     line = str(p.get("line") or "").strip()
-    wait = bool(p.get("wait", False))
+    wait = _as_bool(p.get("wait", False))
     timeout_ms_raw = p.get("timeout_ms", None)
     timeout_ms: Optional[int]
     try:
@@ -91,7 +96,8 @@ def agent_send(params: dict) -> str:
                 out = dl(agent, line) if dl is not None else {"ok": False, "error": _missing_host_msg()}
             except Exception as e:
                 out = {"ok": False, "error": f"{type(e).__name__}: {e}"}
-            return json.dumps({"ok": True, "wait": False, "mode": "delegate_fallback", "result": out}, ensure_ascii=False)
+            wrapped = {"ok": True, "wait": False, "mode": "delegate_fallback", "result": out}
+            return json.dumps(_hint_if_unknown_lane(wrapped), ensure_ascii=False)
         try:
             out = eq(agent, line)
         except Exception as e:
@@ -132,43 +138,43 @@ def agent_send(params: dict) -> str:
         th.join()
     if not box.get("ok", False):
         return json.dumps({"ok": False, "wait": True, "error": box.get("error", "unknown error")}, ensure_ascii=False)
-    return json.dumps({"ok": True, "wait": True, "result": box.get("result")}, ensure_ascii=False)
+    done = {"ok": True, "wait": True, "result": box.get("result")}
+    return json.dumps(_hint_if_unknown_lane(done), ensure_ascii=False)
 
 
 TOOLSET = {
     "name": "lanes",
-    "description": (
-        "Cross-lane messaging for agent_tui (agent_send → existing lanes only). "
-        "Create lanes with session_command /fork, not agent_send."
-    ),
+    "description": "Send work to other agent lanes in agent_tui.",
     "triggers": [],
     "tools": [
         {
             "id": "agent_send",
-            "description": "Send one REPL line to another agent lane (agent_tui host).",
-            "aliases": ("agent_send", "send_to_agent", "send agent", "lane_send"),
-            "params": {
-                "agent": "Target lane label (string).",
-                "line": "One REPL line to execute on that lane (string).",
-                "wait": "Optional: wait for completion (bool, default false).",
-                "timeout_ms": "Optional: timeout for wait=true in ms (int).",
-            },
-            "prompt_doc": (
-                "agent_send — send one REPL line to an **existing** agent_tui lane (by label). "
-                "Does **not** create or fork lanes. To spawn a new agent when the user asks "
-                '(e.g. "start an agent called worker"), use session_command with command="/fork worker" '
-                '(or "/fork_background worker"); use session_command command="/list" to see labels. '
-                "parameters.agent (string lane label), parameters.line (string REPL line), "
-                "optional parameters.wait (bool, default false), parameters.timeout_ms (int; only for wait=true). "
-                "Use wait=true when you need the other lane's result; if timeout happens, the other lane may still be running. "
-                "Examples: "
-                "{\"action\":\"tool_call\",\"tool\":\"agent_send\",\"parameters\":{\"agent\":\"Worker\",\"line\":\"/show model\"}} "
-                "or "
-                "{\"action\":\"tool_call\",\"tool\":\"agent_send\",\"parameters\":{\"agent\":\"Worker\",\"line\":\"Summarize the task\",\"wait\":true,\"timeout_ms\":30000}}."
+            "description": (
+                "Send one line (a request or a slash command) to another agent lane that already exists. "
+                "Set wait to true when you need that lane's answer; otherwise the line is queued and "
+                "you get an acknowledgement. This tool cannot create lanes: to create one, call "
+                "session_command with command /fork NAME; to list lanes, use command /list."
             ),
-            "returns": "JSON string: queued ack for wait=false, or target lane result for wait=true (may timeout).",
+            "aliases": ("send_to_agent", "send agent", "lane_send"),
+            "parameters_schema": {
+                "type": "object",
+                "properties": {
+                    "agent": {"type": "string", "description": "Name of the lane to send to."},
+                    "line": {"type": "string", "description": "The request or slash command for that lane."},
+                    "wait": {
+                        "type": "boolean",
+                        "description": "true: wait for the lane to finish and return its answer. Default false.",
+                    },
+                    "timeout_ms": {
+                        "type": "integer",
+                        "description": "With wait true: stop waiting after this many milliseconds. The lane keeps running.",
+                    },
+                },
+                "required": ["agent", "line"],
+                "additionalProperties": True,
+            },
+            "returns": "JSON: an acknowledgement when queued, or the lane's result when wait is true.",
             "handler": agent_send,
         }
     ],
 }
-

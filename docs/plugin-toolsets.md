@@ -9,7 +9,7 @@ description: Optional LLM tools from the tools/ directory; enable with /settings
 
 **Default directory:** the repo’s `tools/` package. **Override:** `agent.tools_dir` in your config JSON (`/set agent set tools_dir …` then `/set save`; see [Configuration & environment](environment.md)).
 
-Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `triggers`, and a list of tools (`id`, `description`, `aliases`, `handler`, optional `params` / `prompt_doc`).
+Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `triggers`, and a list of tools (`id`, `description`, `aliases`, `handler`, optional `parameters_schema` or `params`, and `returns`). The model sees the `description` and the parameters; write the description as plain sentences saying what the tool does and when to use it.
 
 ---
 

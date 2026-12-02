@@ -131,9 +131,13 @@ TOOLSET = {
       "description": "...",
       "aliases": ("pytest", "run tests"),
       "handler": callable,
-      # optional: "params": {...}, "parameters_schema": {...}, "returns": "...", "prompt_doc": "..."
-      # "description" is what the model sees in native mode: say what the tool does and when
-      # to use it. "prompt_doc" (optional) replaces the generated line in JSON mode only.
+      # optional: "parameters_schema": {...}, "params": {...}, "returns": "...", "prompt_doc": "..."
+      # "description": what the tool does and when to use it, in plain sentences.
+      # "parameters_schema": a JSON Schema with real types and "required". Prefer it: both
+      #   tool-call modes are generated from description + schema, as for core tools.
+      # "params" ({name: text}) is the short form: every parameter becomes a string.
+      # "prompt_doc" replaces the generated line in JSON mode only; the bundled toolsets
+      #   no longer use it. Never put a JSON tool-call example in a description.
     }
   ],
 }

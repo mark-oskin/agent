@@ -580,6 +580,64 @@ def extract_json_object_from_text(text: str, deps: AgentJsonDeps) -> Optional[st
         return None
 
 
+_SALVAGE_TOOL = re.compile(r"""["']?tool["']?\s*[:=]\s*["']([A-Za-z0-9_\-]+)["']""")
+_SALVAGE_PAIR = re.compile(
+    r""""?([A-Za-z_][A-Za-z0-9_\-]*)"?\s*:\s*("(?:[^"\\]|\\.)*"|-?\d+(?:\.\d+)?|true|false|null)"""
+)
+MALFORMED_TOOL_CALL_KEY = "_malformed_tool_call"
+
+
+def looks_like_tool_call_attempt(text: str, known_tools: FrozenSet[str]) -> bool:
+    """True when unparseable model output was plainly meant as a tool call, not an answer."""
+    t = (text or "").strip()
+    if "{" not in t[:200]:
+        return False
+    head = t[: 400]
+    if re.search(r"""["']action["']?\s*[:=]\s*["']?tool_call""", head):
+        return True
+    m = _SALVAGE_TOOL.search(head)
+    return bool(m and m.group(1) in known_tools and t.lstrip("`json \n").startswith("{"))
+
+
+def salvage_broken_tool_call(text: str, known_tools: FrozenSet[str]) -> Optional[dict]:
+    """Recover a tool call whose JSON is damaged (a missing brace or quote) but whose content is clear.
+
+    Deliberately narrow, because a wrong guess would run a tool with wrong arguments: the tool
+    must be known, every recovered parameter must be one the tool declares, every required
+    parameter must be present, and nothing but punctuation may be left over. Anything else
+    returns None and the caller asks the model to send the call again.
+    """
+    from agentlib.llm.tool_schemas import tool_parameters_schema
+
+    t = (text or "").strip()
+    if len(t) > 4000:
+        return None
+    m = _SALVAGE_TOOL.search(t)
+    if not m or m.group(1) not in known_tools:
+        return None
+    tool = m.group(1)
+    schema = tool_parameters_schema(tool)
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict):
+        return None
+    k = re.search(r"""["']?(parameters|arguments|args)["']?\s*:""", t)
+    body = t[k.end() :] if k else ""
+    params: dict = {}
+    for pm in _SALVAGE_PAIR.finditer(body):
+        try:
+            params[pm.group(1)] = json.loads(pm.group(2))
+        except ValueError:
+            return None
+    leftover = _SALVAGE_PAIR.sub("", body)
+    if re.search(r"[^\s{}\[\],:\"'`]", leftover):
+        return None  # something we could not account for (nested value, broken string, ...)
+    if any(key not in props for key in params):
+        return None
+    if any(req not in params for req in (schema.get("required") or [])):
+        return None
+    return {"action": "tool_call", "tool": tool, "parameters": params}
+
+
 def parse_tool_arguments(arguments):
     """Normalize tool `arguments` from Ollama (str, dict, or malformed JSON)."""
     if arguments is None:
@@ -1066,6 +1124,17 @@ def parse_agent_json(resp_text, deps: AgentJsonDeps) -> dict:
     fb_python = fallback_extract_call_python_field(text)
     if fb_python is not None:
         return normalize_agent_dict(fb_python, deps)
+
+    known = deps.all_known_tools()
+    if looks_like_tool_call_attempt(text, known):
+        salvaged = salvage_broken_tool_call(text, known)
+        if salvaged is not None:
+            _record_parse_recovery("Recovered a tool call from malformed JSON.")
+            return normalize_agent_dict(salvaged, deps)
+        # Never show a broken tool call to the user as the answer: the turn loop asks again.
+        out = normalize_agent_dict({"action": "answer", "answer": text}, deps)
+        out[MALFORMED_TOOL_CALL_KEY] = True
+        return out
 
     # Last resort: treat as a direct answer (general Q&A without valid JSON)
     if (
