@@ -12,17 +12,25 @@ delegates to the matching lane — unless ``--single_lane`` was used on ``/load`
 **Single-lane (plain ``agent`` / CLI, or TUI with ``--single_lane``):** prompts run on the current
 session via ``execute_line`` (one conversation; no ``/fork`` for pipeline steps).
 
-Boot strings apply only to forked lanes. Per-step prompts include workspace (``session_cwd``),
-rubric guidance, and a shared ``---PIPELINE---`` verdict block.
+Every step prompt is self-contained: the role's instructions, the working directory, a short git
+snapshot (``git status -sb`` and ``git diff --stat``; roles read the diff itself with their tools),
+the task, and how to finish. A reply finishes with two lines the orchestrator reads::
 
-Pipeline loop limits are **defaults in this module**; optional overrides via
-``/set extensions code_pipeline set <key> <value>`` (then ``/set save``) merge on top of those defaults.
+    VERDICT: PASS or FAIL
+    SUMMARY: ...
 
-Optional ``/code`` flags (any combination, before the description): ``--skip_design`` (use request as plan;
-after a **tester** failure, run **design** to revise the plan), ``--skip_review``, ``--skip_test``.
+The parser is forgiving about punctuation and wrappers. When a reply has no verdict the same
+conversation gets one short follow-up asking for it.
 
-Each pipeline step receives an **orchestrator git snapshot** (``git status -sb``, ``git diff --stat``, capped
-``git diff``) from ``session_cwd`` when git is available; otherwise a short note that no snapshot was captured.
+A tester that finds no tests to run passes with a ``WARNING: no tests were run`` summary, and the
+final report repeats that warning.
+
+Loop limits default to 3 test cycles, 3 review rounds per cycle and 2 tries per step; override with
+``/set extensions code_pipeline set <key> <value>`` (then ``/set save``).
+
+Optional ``/code`` flags (any combination, before the description): ``--skip_design`` (work from the
+request; after a **tester** failure the designer writes a plan from the test output), ``--skip_review``,
+``--skip_test``.
 """
 
 from __future__ import annotations
@@ -43,15 +51,19 @@ EXTENSION_SETTINGS_ID = "code_pipeline"
 
 # Self-contained pipeline tunables (override per-session with ``/set extensions code_pipeline …``).
 _PIPELINE_DEFAULTS: dict[str, int] = {
-    "design_review_max": 10,
-    "code_test_max": 10,
-    "inner_round_max": 5,
-    "parse_fail_max": 10,
+    # Review rounds (reviewer FAIL -> designer revises -> coder again) per test cycle.
+    "design_review_max": 3,
+    # Test cycles (tester FAIL -> coder again).
+    "code_test_max": 3,
+    # Tries per step when a reply has no verdict.
+    "inner_round_max": 2,
+    # Short/empty replies tolerated across the whole run before giving up.
+    "parse_fail_max": 4,
     "user_ask_max_len": 8000,
 }
 
-# Replies at least this long without a parseable verdict block get a follow-up nudge and do not
-# increment the global ``parse_fails`` counter (``inner_round_max`` still limits tries).
+# Replies at least this long without a verdict get a follow-up nudge and do not count against
+# ``parse_fail_max`` (``inner_round_max`` still limits tries).
 _SUBSTANTIAL_REPLY_MIN_CHARS = 200
 
 
@@ -74,21 +86,23 @@ def _parse_code_rest(rest: str) -> tuple[_CodePipelineFlags, str]:
 
     Example: ``"--skip_design --skip_test fix login"`` → flags + ``"fix login"``.
     """
-    parts = (rest or "").split()
-    skip_design = False
-    skip_review = False
-    skip_test = False
-    i = 0
-    while i < len(parts) and parts[i] in _CODE_KNOWN_FLAGS:
-        if parts[i] == _CODE_FLAG_SKIP_DESIGN:
-            skip_design = True
-        elif parts[i] == _CODE_FLAG_SKIP_REVIEW:
-            skip_review = True
-        elif parts[i] == _CODE_FLAG_SKIP_TEST:
-            skip_test = True
-        i += 1
-    ask = " ".join(parts[i:]).strip()
-    return _CodePipelineFlags(skip_design, skip_review, skip_test), ask
+    remaining = (rest or "").strip()
+    seen: set[str] = set()
+    while True:
+        m = re.match(r"(\S+)(\s+|$)", remaining)
+        if not m or m.group(1) not in _CODE_KNOWN_FLAGS:
+            break
+        seen.add(m.group(1))
+        remaining = remaining[m.end() :]
+    # The request keeps its line breaks and indentation (pasted code, multi-line descriptions).
+    return (
+        _CodePipelineFlags(
+            _CODE_FLAG_SKIP_DESIGN in seen,
+            _CODE_FLAG_SKIP_REVIEW in seen,
+            _CODE_FLAG_SKIP_TEST in seen,
+        ),
+        remaining.strip(),
+    )
 
 
 class _PipelineLimits(NamedTuple):
@@ -126,8 +140,9 @@ def _pipeline_limits(session) -> _PipelineLimits:
     )
 
 _GIT_TIMEOUT_SEC = 25
-_GIT_SNAPSHOT_MAX_TOTAL = 12000
-_GIT_DIFF_MAX = 7000
+# The snapshot is orientation only (which files changed). Roles read the actual diff with their
+# tools, so the patch text is not pasted into every step prompt.
+_GIT_SNAPSHOT_MAX_TOTAL = 3000
 
 
 def _git_repo_snapshot_blurb(session) -> str:
@@ -181,67 +196,72 @@ def _git_repo_snapshot_blurb(session) -> str:
         dst = None
     stat_block = ""
     if dst is not None and dst.returncode == 0:
-        stat_block = (dst.stdout or "").rstrip() or "(no unstaged/staged diff — stat empty)"
+        stat_block = (dst.stdout or "").rstrip()
 
-    diff_block = ""
-    try:
-        df = _run_git(["diff", "--no-color"])
-    except (subprocess.TimeoutExpired, OSError):
-        df = None
-    if df is not None and df.returncode == 0:
-        raw_diff = (df.stdout or "").strip()
-        if len(raw_diff) > _GIT_DIFF_MAX:
-            raw_diff = raw_diff[:_GIT_DIFF_MAX] + "\n…(diff truncated by orchestrator)\n"
-        diff_block = raw_diff or "(no patch text — diff empty)"
-
-    body = (
-        "Orchestrator repo snapshot (git) — captured on the orchestrator host (for orientation; "
-        "verify with your own tools if needed):\n\n"
-        f"$ git status -sb\n{status_block}\n"
-    )
+    body = f"Orchestrator repo snapshot (git):\n$ git status -sb\n{status_block}\n"
     if stat_block:
         body += f"\n$ git diff --stat\n{stat_block}\n"
-    if diff_block:
-        body += f"\n$ git diff\n{diff_block}\n"
 
     if len(body) > _GIT_SNAPSHOT_MAX_TOTAL:
-        body = body[: _GIT_SNAPSHOT_MAX_TOTAL - 40] + "\n…(snapshot truncated by orchestrator)\n"
+        body = body[: _GIT_SNAPSHOT_MAX_TOTAL - 40] + "\n…(snapshot truncated)\n"
     return body + "\n"
 
 
-# --- Verdict block ------------------------------------------------------------
+# --- Verdict ------------------------------------------------------------------
+#
+# Each step's reply must end with a verdict the orchestrator can read:
+#
+#     VERDICT: PASS
+#     SUMMARY: what was done
+#
+# The parser is deliberately forgiving (bold markers, missing SUMMARY label, the older
+# ---PIPELINE--- / ---END--- wrapper): a small model that states a clear verdict should not be
+# sent round again over punctuation.
 
-_PIPELINE_BLOCK = re.compile(
-    r"---PIPELINE---\s*"
-    r"VERDICT:\s*(PASS|FAIL)\s*"
-    r"SUMMARY:\s*(.*?)\s*"
-    r"---END---",
-    re.IGNORECASE | re.DOTALL,
+_VERDICT_LINE = re.compile(r"VERDICT\W{0,6}(PASS|FAIL)\b", re.IGNORECASE)
+_SUMMARY_LABEL = re.compile(r"SUMMARY\W{0,4}", re.IGNORECASE)
+_WRAPPER_LINES = re.compile(r"^\s*-{3,}\s*(PIPELINE|END)\s*-{3,}\s*$", re.IGNORECASE | re.MULTILINE)
+_SUMMARY_FALLBACK_MAX = 1500
+
+VERDICT_INSTRUCTIONS = (
+    "End your reply with these two lines:\n"
+    "VERDICT: PASS or FAIL\n"
+    "SUMMARY: a few lines on what you did or found"
 )
 
 
 def parse_pipeline_verdict(text: str) -> Optional[Tuple[bool, str]]:
     """
-    Extract the last ``---PIPELINE--- … ---END---`` block.
+    Read the last ``VERDICT: PASS|FAIL`` in ``text``.
 
-    Returns ``(is_pass, summary)`` or ``None`` if missing / malformed.
+    Returns ``(is_pass, summary)``, or ``None`` when no verdict is stated. The summary is the
+    text after ``SUMMARY:``; without that label, whatever follows the verdict; failing that,
+    the end of the reply before the verdict.
     """
     if not isinstance(text, str) or not text.strip():
         return None
-    matches = list(_PIPELINE_BLOCK.finditer(text))
+    matches = list(_VERDICT_LINE.finditer(text))
     if not matches:
         return None
     m = matches[-1]
-    verdict = m.group(1).upper()
-    raw = (m.group(2) or "").strip()
-    if not raw:
-        return None
-    # Preserve newlines (bullets); trim each line's internal whitespace only.
-    lines = [" ".join(line.split()) for line in raw.splitlines()]
-    summary = "\n".join(L for L in lines if L).strip()
+    is_pass = m.group(1).upper() == "PASS"
+
+    def clean(raw: str) -> str:
+        raw = _WRAPPER_LINES.sub("", raw)
+        lines = [" ".join(line.split()) for line in raw.splitlines()]
+        return "\n".join(ln for ln in lines if ln).strip().strip("*").strip()
+
+    after = text[m.end() :]
+    end = re.search(r"-{3,}\s*END\s*-{3,}", after, re.IGNORECASE)
+    if end:
+        after = after[: end.start()]
+    label = _SUMMARY_LABEL.search(after)
+    summary = clean(after[label.end() :] if label else after)
     if not summary:
-        return None
-    return verdict == "PASS", summary
+        summary = clean(text[: m.start()])[-_SUMMARY_FALLBACK_MAX:].strip()
+    if not summary:
+        summary = "(no summary given)"
+    return is_pass, summary
 
 
 def _text_from_delegate(res: object) -> str:
@@ -257,60 +277,20 @@ def _text_from_delegate(res: object) -> str:
 def _workspace_blurb(session) -> str:
     cwd = (getattr(session, "session_cwd", None) or "").strip()
     if not cwd:
-        cwd = "(unset — use the process working directory)"
+        return ""
+    return f"Working directory: {cwd}\n"
+
+
+def _retry_nudge(prior_reply: str) -> str:
+    """Follow-up sent to the same conversation when a step's reply had no verdict."""
+    if (prior_reply or "").strip():
+        lead = "Your last reply did not end with a VERDICT line."
+    else:
+        lead = "Your last turn ended without a reply."
     return (
-        "Workspace:\n"
-        f"- Use this session's working directory for shells, tests, and relative paths: {cwd}\n"
-        "- Run `/cd` on the repo root first if you are not already there.\n"
-    )
-
-
-def _verdict_reminder() -> str:
-    return (
-        "Always end with exactly one block of this form (no extra text after ---END--- is required, "
-        "but the block must be parseable):\n"
-        "---PIPELINE---\nVERDICT: PASS or FAIL\nSUMMARY: …\n---END---\n\n"
-        "You must respond with JSON only. Put that entire block inside the JSON string value of "
-        '"answer" (literal newlines inside the string are fine). Example shape:\n'
-        '{"action":"answer","answer":"…your prose…\\n---PIPELINE---\\nVERDICT: PASS\\nSUMMARY: …\\n---END---\\n"}\n'
-    )
-
-
-# Placed at the end of the orchestrator-composed user request (right before the runner adds
-# "Respond with JSON only…") so it stays in the model's last-token context for this turn.
-_TRAIL_PIPELINE_REMINDER = (
-    "\n\nAUTOMATION — the orchestrator parses only your JSON \"answer\" string. "
-    'That string MUST contain the literal lines ---PIPELINE---\nVERDICT: PASS or FAIL\nSUMMARY: …\n---END---\n'
-    "exactly as in the template above. If you omit them, this lane will be retried and the pipeline stalls."
-)
-
-
-def _empty_prior_verdict_nudge() -> str:
-    """When the lane returned nothing usable, still push a strict retry (``prev_reply`` was empty)."""
-    return (
-        "ORCHESTRATION — your last turn produced no usable assistant text for the orchestrator "
-        "(empty answer, step limit, or parse failure before text was captured). Reply once with JSON only:\n"
-        '{"action":"answer","answer":"…\\n---PIPELINE---\\nVERDICT: FAIL\\nSUMMARY: what went wrong\\n---END---\\n"}\n'
-        "Use PASS only if you actually completed the work and included the block as required."
-    )
-
-
-def _missing_verdict_nudge(prior_reply: str) -> str:
-    """Append to a follow-up user prompt when the lane's last answer did not contain a parseable verdict."""
-    tail = (prior_reply or "").strip()
-    if len(tail) > 1600:
-        tail = tail[-1600:]
-    return (
-        "ORCHESTRATION — your previous reply in this lane could not be parsed: it must end with "
-        "exactly one block in this form (include the literal ---END--- line). "
-        "Put that block inside your JSON answer string value, not after the closing brace.\n"
-        "---PIPELINE---\n"
-        "VERDICT: PASS or FAIL\n"
-        "SUMMARY: …\n"
-        "---END---\n"
-        "Put your status, file paths, and commands you ran in SUMMARY. If work is incomplete, use VERDICT: FAIL.\n"
-        "Reply again now (you may be brief outside the block).\n"
-        + (f"\n--- Excerpt of your prior reply (reference only) ---\n{tail}\n" if tail else "")
+        f"{lead} If the work for this step is not finished, finish it now. "
+        "Then reply again.\n\n" + VERDICT_INSTRUCTIONS + "\n"
+        "Use FAIL if you could not finish."
     )
 
 
@@ -340,6 +320,26 @@ def _msg(line: str) -> None:
     sink_print_compat(f"[code] {line}")
 
 
+def _step_prompt(session, role: str, task: str) -> str:
+    """One step's full prompt: who you are, where you are, the task, how to finish.
+
+    The role text is repeated in every step so single-lane runs (one conversation playing all
+    four roles) and lanes whose boot message was compacted away still know the job.
+    """
+    return (
+        ROLE_INSTRUCTIONS[role]
+        + "\n\n"
+        + _workspace_blurb(session)
+        + _git_repo_snapshot_blurb(session)
+        + "\n"
+        + task.strip()
+        + "\n\n"
+        + VERDICT_INSTRUCTIONS
+        + "\n"
+        + ROLE_VERDICT_RULES[role]
+    )
+
+
 def _parse_or_retry(
     session,
     role: str,
@@ -349,140 +349,119 @@ def _parse_or_retry(
     stage: str,
     lim: _PipelineLimits,
 ) -> Tuple[bool, str]:
-    """Run up to ``lim.inner_round_max`` delegate rounds until a verdict parses."""
+    """Run the step, then nudge up to ``lim.inner_round_max - 1`` times until a verdict is read.
+
+    ``build_prompt(prev_reply)`` returns the step's task text. A retry sends only a short nudge:
+    the conversation (lane or single session) already holds the task.
+    """
     last_text = ""
     for i in range(lim.inner_round_max):
-        attempt = f"{i + 1}/{lim.inner_round_max}" if lim.inner_round_max > 1 else "1/1"
-        _msg(f"→ {role}: {stage} (delegate {attempt}; parse issues so far: {parse_fails[0]}) …")
-        prev_reply = last_text
-        # Prepend contract + trail reminder (runner appends "Respond with JSON only" after user_query).
-        body = build_prompt(prev_reply).strip()
-        prompt = (
-            _verdict_reminder().strip()
-            + "\n\n────────\n\n"
-            + body
-            + _TRAIL_PIPELINE_REMINDER
-        )
-        if i > 0:
-            if prev_reply.strip():
-                prompt = prompt + "\n\n" + _missing_verdict_nudge(prev_reply)
-            else:
-                prompt = prompt + "\n\n" + _empty_prior_verdict_nudge()
+        attempt = f"{i + 1}/{lim.inner_round_max}"
+        _msg(f"→ {role}: {stage} (try {attempt}) …")
+        if i == 0:
+            prompt = _step_prompt(session, role, build_prompt(last_text))
+        else:
+            prompt = _retry_nudge(last_text)
         last_text = _delegate(session, role, prompt)
         parsed = parse_pipeline_verdict(last_text)
         if parsed:
             verdict, summary = parsed
             one_line = " ".join(summary.split())
             prev = (one_line[:160] + "…") if len(one_line) > 160 else one_line
-            _msg(f"← {role}: parsed VERDICT={'PASS' if verdict else 'FAIL'}; SUMMARY preview: {prev!r}")
+            _msg(f"← {role}: {'PASS' if verdict else 'FAIL'} — {prev}")
             return parsed
-        substantial = len((last_text or "").strip()) >= _SUBSTANTIAL_REPLY_MIN_CHARS
-        if substantial:
-            _msg(
-                f"← {role}: no parseable ---PIPELINE--- block (substantial reply, {len((last_text or '').strip())} chars); "
-                f"will retry with reminder (parse_fail cap unchanged: {parse_fails[0]}/{lim.parse_fail_max})."
-            )
+        if len((last_text or "").strip()) >= _SUBSTANTIAL_REPLY_MIN_CHARS:
+            _msg(f"← {role}: reply had no verdict; asking again.")
         else:
             parse_fails[0] += 1
             _msg(
-                f"← {role}: no valid ---PIPELINE--- block (parse issues: {parse_fails[0]}/{lim.parse_fail_max}); "
-                f"will retry if attempts remain."
+                f"← {role}: empty or very short reply with no verdict "
+                f"({parse_fails[0]}/{lim.parse_fail_max} allowed for this run)."
             )
             if parse_fails[0] >= lim.parse_fail_max:
                 break
-        if parse_fails[0] >= lim.parse_fail_max:
-            break
     return False, (last_text or "")[:2000]
 
 
-# --- Boot strings (no double quotes) -----------------------------------------
+# --- Roles ---------------------------------------------------------------------
+#
+# Plain instructions, one per line, with no mention of reply formats beyond the verdict lines:
+# the session's system prompt already covers how to call tools and how to answer.
 
-_BOOT_DESIGNER = """You are the designer agent for an automated code pipeline.
+ROLE_INSTRUCTIONS: dict[str, str] = {
+    "designer": (
+        "You are the designer in an automated coding pipeline. Your job is to write the plan "
+        "that a coder will follow.\n"
+        "- Look at the project first with your tools, unless the folder is empty.\n"
+        "- List the steps in order, naming the files to change or create.\n"
+        "- Say how the change should be tested.\n"
+        "- Where the request is unclear, choose a sensible default and state it. If you have "
+        "a tool for asking the user, use it only for a choice you cannot make yourself."
+    ),
+    "coder": (
+        "You are the coder in an automated coding pipeline. Your job is to make the change "
+        "described in the plan.\n"
+        "- Make the smallest change that does the job. Do not refactor or reformat unrelated code.\n"
+        "- Follow the style of the existing code.\n"
+        "- Add or update tests as the plan says, and run them.\n"
+        "- Do the work with your tools; do not just describe it."
+    ),
+    "reviewer": (
+        "You are the reviewer in an automated coding pipeline. Your job is to decide whether "
+        "the change is ready to test.\n"
+        "- Read the changed files and the diff with your tools; do not rely on the coder's "
+        "summary alone.\n"
+        "- Check that the change does what the user asked and follows the plan, without extra changes.\n"
+        "- Check that the tests the plan promised exist.\n"
+        "- Do not change any files yourself."
+    ),
+    "tester": (
+        "You are the tester in an automated coding pipeline. Your job is to run the project's "
+        "tests and report the result.\n"
+        "- Find how the project runs its tests (for example pytest, make test, npm test, cargo test) "
+        "and run them with your tools.\n"
+        "- Report the commands you ran and whether they passed.\n"
+        "- Do not fix the code yourself."
+    ),
+}
 
-When you receive a user request, produce a concise implementation plan for this repository:
-- concrete steps the coder should follow (ordering matters);
-- how tests should validate the change (which suites, new vs updated tests);
-- risks, edge cases, and assumptions where requirements are ambiguous (the orchestrator cannot answer follow-ups).
+#: Prefix a tester uses in SUMMARY when it passed without being able to run any tests.
+NO_TESTS_WARNING = "WARNING: no tests were run"
 
-Make sure you study the directory and subdirectories from it that you are in to understand the current source code.
-The directory may be empty if you are starting a new project.
+ROLE_VERDICT_RULES: dict[str, str] = {
+    "designer": (
+        "Use PASS and put the whole plan in SUMMARY. "
+        "Use FAIL only if no reasonable plan is possible."
+    ),
+    "coder": (
+        "Use PASS when the change is made and ready for review; list the files you changed and "
+        "the commands you ran in SUMMARY. Use FAIL if you are blocked, and say why."
+    ),
+    "reviewer": (
+        "Use PASS if the change is ready to test; note any remaining risk in SUMMARY. "
+        "Use FAIL if it must be reworked, and say exactly what to change."
+    ),
+    "tester": (
+        "Use PASS if the tests pass. Use FAIL if any test fails, and include the failure output. "
+        "If the project has no tests and you could not check the change another way, use PASS "
+        f'and start SUMMARY with "{NO_TESTS_WARNING}".'
+    ),
+}
 
-The runner requires JSON only: put the ---PIPELINE--- through ---END--- block inside your final action answer string.
 
-End your message with EXACTLY one block in this form (SUMMARY may use multiple short lines).
-Your response must include the highly stylized information below.  It will be parsed by code so do not forget any part of it (including the ---END---)
+def _boot_message(role: str) -> str:
+    """First message for a forked lane. No double quotes: it is embedded in a /fork line."""
+    return (
+        f"You are the {role} lane of an automated coding pipeline. "
+        "Each task will arrive as a message with full instructions. "
+        "For now, reply with the single word READY."
+    )
 
 
----PIPELINE---
-VERDICT: PASS
-SUMMARY: <your plan>
----END---
-
-Use VERDICT: FAIL only if you cannot produce any reasonable plan at all (e.g. request is empty or contradictory with no safe default)."""
-
-_BOOT_CODER = """You are the coder agent for an automated pipeline.
-
-Scope: make the smallest change that satisfies the designer's plan and the user request.
-Do not refactor unrelated code, rename public APIs, or reformat large areas unless the plan requires it.
-Match existing style and patterns in the repo.
-
-Implement using your tools from the session working directory. Add or update tests as the plan describes.
-
-The runner requires JSON only: put the ---PIPELINE--- through ---END--- block inside your final action answer string (the long text value), not after the JSON object.
-
-When the implementation is ready for review (code written, tests added/updated as planned), end with a block below.
-Your response must include the highly stylized information below.  It will be parsed by code so do not forget any part of it (including the ---END---)
-
----PIPELINE---
-VERDICT: PASS
-SUMMARY: <multi-line OK: list paths touched, commands you ran (e.g. pytest -q), remaining risks>
----END---
-
-Use VERDICT: FAIL if you are blocked (permissions, missing deps, contradictory requirements) after a genuine attempt."""
-
-_BOOT_REVIEWER = """You are the reviewer agent.
-
-You only see text summaries (user ask, design, implementation) — not the full repo diff.
-Judge consistency with the user ask, whether the implementation summary plausibly matches the design,
-and whether obvious gaps are acknowledged (tests, error handling, backwards compatibility).
-
-You will need to study the directory and subdirectories to understand the repository.
-
-The runner requires JSON only: put the ---PIPELINE--- through ---END--- block inside your final action answer string.
-
-Use this checklist mentally; if any item is clearly violated, prefer VERDICT: FAIL and say which item:
-- Scope creep vs user ask / design
-- Missing or contradictory tests vs what the design promised
-- Break any explicitly documented public API
-
-If you cannot verify something critical without seeing files, FAIL with SUMMARY explaining what you need (e.g. diff or paths).
-Your response must include the highly stylized information below.  It will be parsed by code so do not forget any part of it (including the ---END---)
-
----PIPELINE---
-VERDICT: PASS
-SUMMARY: <brief review; note residual risks even on PASS>
----END---
-
-Use VERDICT: FAIL if the implementation should be reworked."""
-
-_BOOT_TESTER = """You are the tester agent.
-
-Run automated tests from the session working directory (e.g. pytest, make test, npm test) using your tools.
-
-The runner requires JSON only: put the ---PIPELINE--- through ---END--- block inside your final action answer string.
-
-You will need to scan the repo to find where the tests are located.
-
-If the repo has no automated tests or you cannot find a standard command after a quick check, say so in SUMMARY
-and use VERDICT: FAIL unless you performed and described an explicit alternative verification (e.g. ran a minimal repro script).
-Your response must include the highly stylized information below.  It will be parsed by code so do not forget any part of it (including the ---END---)
-
----PIPELINE---
-VERDICT: PASS
-SUMMARY: <commands run, pass/fail, notable output>
----END---
-
-Use VERDICT: FAIL if tests fail, were not run when they reasonably could be, or you could not verify meaningfully."""
+_BOOT_DESIGNER = _boot_message("designer")
+_BOOT_CODER = _boot_message("coder")
+_BOOT_REVIEWER = _boot_message("reviewer")
+_BOOT_TESTER = _boot_message("tester")
 
 
 def _fork_line(role: str, boot: str) -> str:
@@ -520,7 +499,7 @@ def _run_pipeline(session, user_ask: str) -> str:
     lim = _pipeline_limits(session)
 
     flags, raw_ask = _parse_code_rest(user_ask)
-    ask = " ".join(raw_ask.split()).strip()
+    ask = raw_ask.strip()
     if not ask:
         return (
             "[code] Usage: /code [--skip_design] [--skip_review] [--skip_test] "
@@ -552,7 +531,7 @@ def _run_pipeline(session, user_ask: str) -> str:
         _msg(
             "Starting pipeline (multi-lane: each step delegates to that lane)."
             + active
-            + " Flow: designer plan → coder ↔ reviewer⇄designer → tester; "
+            + " Flow: designer → coder → reviewer → tester; "
             f"tester FAIL re-enters coder (max {lim.code_test_max} test cycles)."
         )
     else:
@@ -563,22 +542,12 @@ def _run_pipeline(session, user_ask: str) -> str:
         )
 
     if flags.skip_design:
-        designer_summary = (
-            "[Initial design phase skipped by --skip_design. "
-            "Implement directly from the user request; treat this block as the working specification.]\n\n"
-            f"USER REQUEST:\n{ask}\n"
-        )
+        designer_summary = "(No separate plan: work directly from the user request.)"
         _msg("Design skipped (--skip_design): using user request as the working plan for the coder.")
     else:
 
         def designer_prompt_initial(_: str) -> str:
-            return (
-                _workspace_blurb(session)
-                + _git_repo_snapshot_blurb(session)
-                + "The user wants this feature or change in the codebase.\n\n"
-                f"USER REQUEST:\n{ask}\n\n"
-                + "Discuss steps and testing as required. The pipeline contract is prepended to this message.\n"
-            )
+            return f"Write the plan for this request.\n\nUSER REQUEST:\n{ask}"
 
         ok, designer_summary = _parse_or_retry(
             session,
@@ -603,24 +572,13 @@ def _run_pipeline(session, user_ask: str) -> str:
         while design_review_cycles < lim.design_review_max:
 
             def coder_prompt(_: str) -> str:
-                chunks = [
-                    _workspace_blurb(session),
-                    _git_repo_snapshot_blurb(session),
-                    "The user asked for the following. The designer produced a plan.\n\n",
-                    f"USER REQUEST:\n{ask}\n\n",
-                    f"DESIGNER PLAN:\n{designer_summary}\n\n",
-                ]
+                task = f"Make this change.\n\nUSER REQUEST:\n{ask}\n\nPLAN:\n{designer_summary}"
                 if tester_feedback.strip():
-                    chunks.append(
-                        "PREVIOUS TEST / AUTOMATION FEEDBACK (address this):\n"
-                        f"{tester_feedback}\n\n"
+                    task += (
+                        "\n\nThe tests failed after your last attempt. Fix this:\n"
+                        f"{tester_feedback}"
                     )
-                chunks.append(
-                    "Implement the change: minimal scope, match repo style, add/update tests per the plan.\n"
-                    "VERDICT: PASS means the work is ready for review (not 'merged to main' unless you actually did that).\n"
-                    "SUMMARY must list paths touched, commands you ran (e.g. pytest), and any remaining risks.\n"
-                )
-                return "".join(chunks)
+                return task
 
             c_stage = "implement from design"
             if tester_feedback.strip():
@@ -641,16 +599,10 @@ def _run_pipeline(session, user_ask: str) -> str:
 
             def reviewer_prompt(_: str) -> str:
                 return (
-                    _workspace_blurb(session)
-                    + _git_repo_snapshot_blurb(session)
-                    + "You have the USER REQUEST, design, and coder SUMMARY below, plus an orchestrator-captured "
-                    "git snapshot when this workspace is a git repository. If the snapshot states that git is "
-                    "unavailable or the tree is not under git, ignore it and use your tools as needed. "
-                    "Base judgment on consistency, plausibility, and whether the SUMMARY is enough to trust the change.\n\n"
+                    "Review the change the coder just made.\n\n"
                     f"USER REQUEST:\n{ask}\n\n"
-                    f"DESIGN:\n{designer_summary}\n\n"
-                    f"IMPLEMENTATION (coder SUMMARY):\n{coder_summary}\n\n"
-                    "If critical verification needs files you were not given, use VERDICT: FAIL and say what is missing.\n"
+                    f"PLAN:\n{designer_summary}\n\n"
+                    f"CODER'S SUMMARY:\n{coder_summary}"
                 )
 
             ok_r, reviewer_summary = _parse_or_retry(
@@ -678,14 +630,11 @@ def _run_pipeline(session, user_ask: str) -> str:
 
             def redesign_prompt(_: str) -> str:
                 return (
-                    _workspace_blurb(session)
-                    + _git_repo_snapshot_blurb(session)
-                    + "The reviewer rejected the implementation or design fit. Produce an updated plan.\n\n"
+                    "The reviewer rejected the change. Write a revised plan that fixes the "
+                    "reviewer's points.\n\n"
                     f"USER REQUEST:\n{ask}\n\n"
-                    f"PREVIOUS DESIGN:\n{designer_summary}\n\n"
-                    f"REVIEWER FEEDBACK:\n{reviewer_summary}\n\n"
-                    "Use VERDICT: FAIL only if you still cannot produce any reasonable plan. "
-                    "Otherwise VERDICT: PASS with the revised plan in SUMMARY.\n"
+                    f"PREVIOUS PLAN:\n{designer_summary}\n\n"
+                    f"REVIEWER'S FEEDBACK:\n{reviewer_summary}"
                 )
 
             ok_d2, designer_summary = _parse_or_retry(
@@ -711,15 +660,10 @@ def _run_pipeline(session, user_ask: str) -> str:
 
             def tester_prompt(_: str) -> str:
                 return (
-                    _workspace_blurb(session)
-                    + _git_repo_snapshot_blurb(session)
-                    + "The user requested a codebase change. Summaries follow.\n\n"
+                    "Test the change the coder just made.\n\n"
                     f"USER REQUEST:\n{ask}\n\n"
-                    f"DESIGN:\n{designer_summary}\n\n"
-                    f"IMPLEMENTATION:\n{coder_summary}\n\n"
-                    f"REVIEW:\n{reviewer_summary}\n\n"
-                    "Run automated tests when possible. If none exist or no command is discoverable, say so clearly; "
-                    "use VERDICT: FAIL unless you document an explicit alternative check you performed.\n"
+                    f"PLAN:\n{designer_summary}\n\n"
+                    f"CODER'S SUMMARY:\n{coder_summary}"
                 )
 
             ok_t, tester_summary = _parse_or_retry(
@@ -737,13 +681,14 @@ def _run_pipeline(session, user_ask: str) -> str:
                 bits.append("Reviewer skipped (--skip_review).")
             if flags.skip_test:
                 bits.append("Tester skipped (--skip_test).")
-            if not flags.skip_review and not flags.skip_test:
-                bits.append("Reviewer and tester PASS.")
+            untested = NO_TESTS_WARNING.lower() in tester_summary.lower()
+            if not flags.skip_review:
+                bits.append("Reviewer PASS.")
+            if untested:
+                bits.append("WARNING: the tester could not run any tests, so the change is unverified.")
             elif not flags.skip_test:
                 bits.append("Tester PASS.")
-            elif not flags.skip_review:
-                bits.append("Reviewer PASS.")
-            head = " ".join(bits) if len(bits) > 1 else bits[0]
+            head = " ".join(bits)
             return (
                 f"{head}\n\n"
                 f"Tester summary:\n{tester_summary}\n\n"
@@ -765,14 +710,10 @@ def _run_pipeline(session, user_ask: str) -> str:
 
             def designer_after_test_fail(_: str) -> str:
                 return (
-                    _workspace_blurb(session)
-                    + _git_repo_snapshot_blurb(session)
-                    + "Automated tests failed or reported problems. Produce an updated implementation plan "
-                    "that addresses the failures (the coder will follow this plan on the next pass).\n\n"
+                    "The tests failed. Write a revised plan that fixes the failures.\n\n"
                     f"USER REQUEST:\n{ask}\n\n"
-                    f"PRIOR PLAN / SPEC:\n{designer_summary}\n\n"
-                    f"TESTER OUTPUT:\n{tester_summary}\n\n"
-                    "Use VERDICT: PASS with the revised plan in SUMMARY unless you cannot salvage a reasonable approach.\n"
+                    f"PREVIOUS PLAN:\n{designer_summary}\n\n"
+                    f"TESTER'S REPORT:\n{tester_summary}"
                 )
 
             ok_td, designer_summary = _parse_or_retry(

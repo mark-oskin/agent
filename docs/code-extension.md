@@ -29,11 +29,22 @@ High-level flow (from the module docstring):
 
 2. **Single-lane (plain `agent` REPL or TUI with `--single_lane`):** The whole pipeline runs on the **current** conversation via `execute_line` (no `/fork` for pipeline steps).
 
-3. **Boot strings** apply only to forked lanes. Per-step prompts include workspace (`session_cwd`), rubric guidance, and a shared `---PIPELINE---` verdict block.
+3. **Step prompts** are self-contained and short: the role's instructions, the working directory, a git snapshot, the task, and how to finish. They work the same in native and JSON tool-call modes.
 
-4. **Limits** default inside the module; optional overrides via `/set extensions code_pipeline set <key> <value>` then `/set save` merge on top (prefs id `code_pipeline` under `session.settings.extensions`).
+4. **Verdict:** every step's reply ends with two lines that the orchestrator reads:
 
-5. **Git snapshot:** Each step can receive an orchestrator snapshot (`git status -sb`, `git diff --stat`, capped `git diff`) when git is available in `session_cwd`.
+   ```text
+   VERDICT: PASS or FAIL
+   SUMMARY: a few lines on what was done or found
+   ```
+
+   Parsing is forgiving (case, bold markers, a missing `SUMMARY:` label). A reply with no verdict gets one short follow-up asking for it.
+
+5. **Limits:** 3 test cycles (`code_test_max`), 3 review rounds per cycle (`design_review_max`), 2 tries per step (`inner_round_max`). Override with `/set extensions code_pipeline set <key> <value>` then `/set save`.
+
+6. **Git snapshot:** each step gets `git status -sb` and `git diff --stat` from `session_cwd` when it is a git repository. Roles read the diff itself with their tools.
+
+7. **No tests:** when the project has no tests and the tester could not check the change another way, the tester passes with `WARNING: no tests were run`, and the final report says the change is unverified.
 
 ---
 
@@ -43,7 +54,7 @@ Leading flags (any combination, before the description):
 
 | Flag | Effect |
 |------|--------|
-| `--skip_design` | Use the request as the plan; after a **tester** failure, run **design** to revise. |
+| `--skip_design` | Work directly from the request; after a **tester** failure the designer writes a plan from the test output. |
 | `--skip_review` | Skip the reviewer step. |
 | `--skip_test` | Skip the tester step. |
 
@@ -52,6 +63,8 @@ Example:
 ```text
 /code --skip_design --skip_test implement logging in server.py
 ```
+
+The request keeps its line breaks, so multi-line descriptions and pasted code reach the roles intact.
 
 Only **one** pipeline run at a time; a second `/code` while busy returns a short “already running” message.
 

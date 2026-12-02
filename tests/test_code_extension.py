@@ -96,11 +96,43 @@ line three
     assert "\n" in s
 
 
-def test_missing_verdict_nudge_requires_end(code_ext):
-    n = code_ext._missing_verdict_nudge("some prior text")
-    assert "---END---" in n
-    assert "ORCHESTRATION" in n
-    assert "some prior text" in n
+def test_parse_verdict_is_lenient(code_ext):
+    v = code_ext.parse_pipeline_verdict
+    assert v("I changed a.py.\n\nVERDICT: PASS\nSUMMARY: changed a.py") == (True, "changed a.py")
+    assert v("**Verdict:** fail\n**Summary:** tests broke") == (False, "tests broke")
+    assert v("VERDICT: PASS\nall three tests pass") == (True, "all three tests pass")
+    # No summary after the verdict: fall back to the reply text before it.
+    assert v("Edited a.py and ran pytest.\nVERDICT: PASS") == (True, "Edited a.py and ran pytest.")
+    assert v("the verdict is unclear") is None
+
+
+def test_retry_nudge_is_short_and_states_the_format(code_ext):
+    n = code_ext._retry_nudge("some prior text")
+    assert "VERDICT: PASS or FAIL" in n and "did not end with a VERDICT" in n
+    assert "JSON" not in n and len(n) < 400
+    assert "without a reply" in code_ext._retry_nudge("")
+
+
+def test_step_prompts_have_no_json_or_wrapper_talk(code_ext):
+    class S:
+        session_cwd = ""
+
+    for role in ("designer", "coder", "reviewer", "tester"):
+        p = code_ext._step_prompt(S(), role, "TASK_TEXT")
+        assert "TASK_TEXT" in p and p.startswith(f"You are the {role}")
+        assert p.count("VERDICT: PASS or FAIL") == 1
+        assert "JSON" not in p and "---PIPELINE---" not in p and '"action"' not in p
+    assert code_ext.NO_TESTS_WARNING in code_ext._step_prompt(S(), "tester", "t")
+
+
+def _lane_session(dl):
+    class S:
+        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
+        python_delegate_line = staticmethod(dl)
+        settings = AgentSettings.defaults()
+        session_cwd = ""
+
+    return S()
 
 
 def test_parse_or_retry_nudges_when_substantial_reply_has_no_verdict(code_ext):
@@ -109,31 +141,19 @@ def test_parse_or_retry_nudges_when_substantial_reply_has_no_verdict(code_ext):
     def dl(role, cmd):
         calls.append(cmd)
         if len(calls) == 1:
-            assert "ORCHESTRATION" not in cmd
-            assert cmd.startswith("Always end with exactly one block")
-            assert "────────\n\nBASE_TASK" in cmd
-            assert "AUTOMATION — the orchestrator parses" in cmd
-            return {"type": "turn", "answer": "x" * 220 + "\n(no pipeline block)"}
-        assert "ORCHESTRATION" in cmd
-        assert "no pipeline block" in cmd
-        return {
-            "type": "turn",
-            "answer": "---PIPELINE---\nVERDICT: PASS\nSUMMARY: fixed\n---END---\n",
-        }
+            return {"type": "turn", "answer": "x" * 220}
+        return {"type": "turn", "answer": "VERDICT: PASS\nSUMMARY: fixed\n"}
 
-    class S:
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(dl)
-        settings = AgentSettings.defaults()
-
-    lim = code_ext._pipeline_limits(S())
+    s = _lane_session(dl)
     pf = [0]
-    ok, _ = code_ext._parse_or_retry(
-        S(), "coder", lambda _prev: "BASE_TASK", parse_fails=pf, stage="unit", lim=lim
+    ok, summary = code_ext._parse_or_retry(
+        s, "coder", lambda _prev: "BASE_TASK", parse_fails=pf, stage="unit", lim=code_ext._pipeline_limits(s)
     )
-    assert ok is True
+    assert (ok, summary) == (True, "fixed")
     assert pf[0] == 0
-    assert len(calls) == 2
+    assert "BASE_TASK" in calls[0]
+    # The retry is a short nudge; the task is already in the conversation.
+    assert "BASE_TASK" not in calls[1] and "did not end with a VERDICT" in calls[1]
 
 
 def test_parse_or_retry_short_reply_increments_parse_fails(code_ext):
@@ -143,21 +163,13 @@ def test_parse_or_retry_short_reply_increments_parse_fails(code_ext):
         calls.append(cmd)
         return {"type": "turn", "answer": "short"}
 
-    class S:
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(dl)
-        settings = AgentSettings.defaults()
-
-    lim = code_ext._pipeline_limits(S())
+    s = _lane_session(dl)
+    lim = code_ext._pipeline_limits(s)
+    assert (lim.code_test_max, lim.design_review_max, lim.inner_round_max) == (3, 3, 2)
     pf = [0]
-    ok, _ = code_ext._parse_or_retry(
-        S(), "designer", lambda _p: "ASK", parse_fails=pf, stage="unit", lim=lim
-    )
+    ok, _ = code_ext._parse_or_retry(s, "designer", lambda _p: "ASK", parse_fails=pf, stage="unit", lim=lim)
     assert ok is False
-    assert pf[0] == 5  # inner_round_max attempts, each short reply increments
-    assert len(calls) == 5
-    for c in calls:
-        assert "AUTOMATION — the orchestrator parses" in c
+    assert pf[0] == 2 and len(calls) == 2
 
 
 def test_parse_or_retry_nudges_when_first_reply_empty(code_ext):
@@ -166,27 +178,15 @@ def test_parse_or_retry_nudges_when_first_reply_empty(code_ext):
     def dl(role, cmd):
         calls.append(cmd)
         if len(calls) == 1:
-            assert "ORCHESTRATION" not in cmd
             return {"type": "turn", "answer": ""}
-        assert "ORCHESTRATION" in cmd
-        assert "empty answer" in cmd or "step limit" in cmd
-        return {
-            "type": "turn",
-            "answer": "---PIPELINE---\nVERDICT: PASS\nSUMMARY: ok\n---END---\n",
-        }
+        return {"type": "turn", "answer": "VERDICT: PASS\nSUMMARY: ok\n"}
 
-    class S:
-        python_fork_background_agent = staticmethod(lambda *_a, **_k: {"type": "fork", "ok": True})
-        python_delegate_line = staticmethod(dl)
-        settings = AgentSettings.defaults()
-
-    lim = code_ext._pipeline_limits(S())
-    pf = [0]
+    s = _lane_session(dl)
     ok, _ = code_ext._parse_or_retry(
-        S(), "coder", lambda _prev: "BASE_TASK", parse_fails=pf, stage="unit", lim=lim
+        s, "coder", lambda _prev: "BASE_TASK", parse_fails=[0], stage="unit", lim=code_ext._pipeline_limits(s)
     )
-    assert ok is True
-    assert len(calls) == 2
+    assert ok is True and len(calls) == 2
+    assert "without a reply" in calls[1]
 
 
 def test_multilane_pipeline_available_requires_both_hooks(code_ext):
@@ -295,7 +295,7 @@ def test_delegate_multilane_uses_execute_line_when_single_lane_flag(code_ext):
     out = code_ext._delegate(S(), "designer", "prompt")
     assert out == "via_execute"
     assert calls and calls[0][0] == "el"
-    verdict = "---PIPELINE---\nVERDICT: PASS\nSUMMARY: ok\n---END---\n"
+    verdict = "VERDICT: PASS\nSUMMARY: ok\n"
     calls: list[str] = []
 
     def el(line: str, emit=None):
@@ -339,7 +339,7 @@ def test_parse_code_rest_unknown_token_stops_flags(code_ext):
 
 
 def test_run_pipeline_single_lane_skip_all_but_coder(code_ext):
-    verdict = "---PIPELINE---\nVERDICT: PASS\nSUMMARY: ok\n---END---\n"
+    verdict = "VERDICT: PASS\nSUMMARY: ok\n"
     calls: list[str] = []
 
     def el(line: str, emit=None):
@@ -406,3 +406,49 @@ def test_git_repo_snapshot_populated_repo(code_ext, tmp_path):
     blur = code_ext._git_repo_snapshot_blurb(S())
     assert "git status" in blur.lower()
     assert "f.txt" in blur
+
+
+def _single_lane(replies):
+    calls: list[str] = []
+    it = iter(replies)
+
+    def el(line: str, emit=None):
+        calls.append(line)
+        return {"type": "turn", "answer": next(it)}
+
+    class S:
+        settings = AgentSettings.defaults()
+        session_cwd = ""
+        python_fork_background_agent = None
+        python_delegate_line = None
+        execute_line = staticmethod(el)
+
+    return S(), calls
+
+
+def test_request_keeps_its_line_breaks(code_ext):
+    f, ask = code_ext._parse_code_rest("--skip_test add this:\n    def f():\n        return 1")
+    assert f.skip_test and ask == "add this:\n    def f():\n        return 1"
+    s, calls = _single_lane(["VERDICT: PASS\nSUMMARY: ok"])
+    code_ext._run_pipeline(s, "--skip_design --skip_review --skip_test add this:\n    def f():\n        return 1")
+    assert "    def f():\n        return 1" in calls[0]
+
+
+def test_no_tests_passes_with_warning(code_ext):
+    ok = "VERDICT: PASS\nSUMMARY: ok"
+    s, calls = _single_lane([ok, ok, ok, "VERDICT: PASS\nSUMMARY: WARNING: no tests were run. No test suite found."])
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert "Pipeline complete" in msg and "WARNING" in msg and "unverified" in msg
+    assert "Tester PASS" not in msg
+    assert len(calls) == 4
+
+
+def test_tester_fail_reruns_coder_with_feedback_and_stops_at_limit(code_ext):
+    ok = "VERDICT: PASS\nSUMMARY: ok"
+    bad = "VERDICT: FAIL\nSUMMARY: test_x failed: boom"
+    # designer, then (coder, reviewer, tester-fail) x3
+    s, calls = _single_lane([ok] + [ok, ok, bad] * 3)
+    msg = code_ext._run_pipeline(s, "add a feature")
+    assert "exceeded 3 cycles" in msg and "boom" in msg
+    assert len(calls) == 10
+    assert "test_x failed: boom" in calls[4]  # second coder pass sees the tester's report
