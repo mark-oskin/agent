@@ -72,40 +72,62 @@ def test_web_search_required_user_content_native_vs_json():
     from agentlib.llm.tool_schemas import tool_call_only_nudge, web_search_required_user_content
 
     native = web_search_required_user_content("search_web", "who is president", tool_call_mode="native")
-    assert "native tool 'search_web'" in native
-    assert "JSON" in native
+    assert "call search_web" in native
     assert "who is president" in native
+    assert "JSON" not in native and "action" not in native
 
     json_msg = web_search_required_user_content("search_web", "who is president", tool_call_mode="json")
-    assert "Respond with JSON only in tool_call form" in json_msg
+    assert "JSON tool_call only" in json_msg
 
-    assert "function-calling API" in tool_call_only_nudge(tool_call_mode="native")
+    assert "JSON" not in tool_call_only_nudge(tool_call_mode="native")
     assert "JSON tool_call only" in tool_call_only_nudge(tool_call_mode="json")
 
     from agentlib.llm.profile import LlmProfile
     from agentlib.llm.tool_schemas import tool_transport_uses_native
 
-    assert tool_transport_uses_native(
-        tool_call_mode="native",
-        primary_profile=LlmProfile(backend="hosted", base_url="https://x/v1", model="m", api_key="k"),
-    ) is False
+    hosted = LlmProfile(backend="hosted", base_url="https://x/v1", model="m", api_key="k")
+    assert tool_transport_uses_native(tool_call_mode="native", primary_profile=hosted) is False
     hosted_msg = web_search_required_user_content(
-        "search_web", "q", tool_call_mode="native", primary_profile=LlmProfile(backend="hosted", base_url="https://x/v1", model="m", api_key="k")
+        "search_web", "q", tool_call_mode="native", primary_profile=hosted
     )
-    assert "Respond with JSON only in tool_call form" in hosted_msg
+    assert "JSON tool_call only" in hosted_msg
 
 
-def test_invalid_agent_response_user_content_native_vs_json():
-    from agentlib.llm.tool_schemas import invalid_agent_response_user_content
+def test_native_nudges_never_show_json_tool_shape():
+    """Small models copy the format they are shown, so native nudges must not show the JSON one."""
+    from agentlib.llm import tool_schemas as ts
 
-    native = invalid_agent_response_user_content(tool_call_mode="native")
-    assert "plain text" in native
-    assert "function-calling API" in native
-    assert "not valid agent JSON" not in native
+    for fn in (
+        ts.invalid_agent_response_user_content,
+        ts.truncated_json_recovery_user_content,
+        ts.garbled_answer_user_content,
+        ts.missing_answer_field_user_content,
+        ts.deliverable_full_document_user_content,
+        ts.second_opinion_missing_rationale_user_content,
+        ts.second_opinion_unavailable_user_content,
+        ts.second_opinion_limit_user_content,
+    ):
+        native = fn(tool_call_mode="native")
+        assert '"action"' not in native and "JSON" not in native, fn.__name__
+    assert "plain text" in ts.invalid_agent_response_user_content(tool_call_mode="native")
+    assert '"action":"tool_call"' in ts.invalid_agent_response_user_content(tool_call_mode="json")
 
-    json_msg = invalid_agent_response_user_content(tool_call_mode="json")
-    assert "not valid agent JSON" in json_msg
-    assert "Respond with JSON only" in json_msg
+
+def test_tool_descriptions_single_source():
+    """Native description and JSON-mode tool line come from the same description + schema."""
+    from agentlib.llm import tool_schemas as ts
+    from agentlib.tools.routing import CORE_TOOL_DESCRIPTIONS, CORE_TOOL_ENTRIES
+
+    assert {tid for tid, _l, _a in CORE_TOOL_ENTRIES} == set(CORE_TOOL_DESCRIPTIONS)
+    for tid, desc in CORE_TOOL_DESCRIPTIONS.items():
+        entry = ts.ollama_function_tool_definition(tid)
+        assert entry["function"]["description"] == desc
+        assert "parameters." not in desc and '"action"' not in desc
+        line = ts.tool_prompt_doc(tid)
+        assert line.startswith(f"{tid}: {desc}")
+    line = ts.tool_prompt_doc("grep")
+    assert "pattern (string)" in line and "ignore_case (boolean, optional)" in line
+    assert line.index("pattern (string)") < line.index("path (string, optional)")
 
 
 def test_infer_bare_args_maps_common_native_shapes():
@@ -138,16 +160,19 @@ def test_infer_bare_args_maps_common_native_shapes():
     assert parsed["tool"] == "search_web"
 
 
-def test_tool_result_user_message_native_allows_plain_text():
+def test_tool_result_user_message_shapes():
     from agentlib.tools import turn_support
 
-    msg = turn_support.tool_result_user_message(
-        "search_web",
-        {"query": "q"},
-        "results",
-        tool_output_max=1000,
-        native_transport=True,
-    )
-    assert "plain text" in msg
-    assert "native tool_calls" in msg
-    assert "respond with JSON only" not in msg
+    kw = dict(tool_output_max=1000)
+    # Native tool-role content: the output and nothing else.
+    assert turn_support.tool_result_user_message("read_file", {}, "file body", bare=True, **kw) == "file body"
+    native = turn_support.tool_result_user_message("read_file", {}, "file body", native_transport=True, **kw)
+    assert native.startswith("Result of read_file:\nfile body")
+    assert "JSON" not in native and "URL" not in native and "search_web" not in native
+    json_msg = turn_support.tool_result_user_message("read_file", {}, "file body", **kw)
+    assert '{"action":"answer"' in json_msg and "search_web" not in json_msg
+    # Web advice only on a web tool that came back empty.
+    weak = turn_support.tool_result_user_message("search_web", {}, "No results found.", bare=True, **kw)
+    assert weak.startswith("No results found.") and "[Note:" in weak
+    long = turn_support.tool_result_user_message("read_file", {}, "x" * 50, bare=True, tool_output_max=10)
+    assert long == "x" * 10 + "\n...[output truncated]"

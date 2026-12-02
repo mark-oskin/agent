@@ -246,7 +246,6 @@ def test_transcript_three_bad_json_then_answer(monkeypatch):
             bad,
             bad,
             bad,
-            j(action="answer", answer="first"),
             j(action="answer", answer="finally"),
         ],
     )

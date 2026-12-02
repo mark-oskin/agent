@@ -2,10 +2,9 @@
 
 from __future__ import annotations
 
-import json
 from typing import AbstractSet, Any, Optional
 
-from agentlib.tools.routing import CORE_TOOL_PROMPT_DOCS
+from agentlib.tools.routing import CORE_TOOL_DESCRIPTIONS
 
 SECOND_OPINION_TOOL_ID = "second_opinion"
 
@@ -213,7 +212,7 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "string",
                 "description": "Git operation: status, log, diff, add, commit, push, pull, or branch.",
             },
-            "worktree": {"type": "string", "description": "Repository path (optional)."},
+            "worktree": {"type": "string", "description": "Repository path."},
             "message": {"type": "string", "description": "Commit message (for commit)."},
             "remote": {"type": "string", "description": "Remote name (for push/pull)."},
             "branch": {"type": "string", "description": "Branch name (for push/pull/branch)."},
@@ -236,7 +235,7 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "globals": {
                 "type": "object",
-                "description": "Optional extra globals for exec.",
+                "description": "Extra global variables for the code.",
             },
         },
         "required": ["code"],
@@ -247,10 +246,7 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         "properties": {
             "command": {
                 "type": "string",
-                "description": (
-                    "One REPL slash command, e.g. /set thinking show, /show models, /set tools list, "
-                    "/set agent show, /help. Returns command output for you to read."
-                ),
+                "description": "One slash command, e.g. /show model.",
             },
         },
         "required": ["command"],
@@ -399,33 +395,88 @@ def native_tool_ids_for_enabled(
     return frozenset(out)
 
 
+SECOND_OPINION_DESCRIPTION = (
+    "Ask a second model to review your draft answer before you give it to the user. "
+    "Use it for answers where a mistake would matter."
+)
+
+
+def _plugin_tool_record(tool_id: str) -> Optional[dict]:
+    from agentlib.tools.plugins import PLUGIN_TOOLSETS
+
+    for ts in PLUGIN_TOOLSETS.values():
+        tools = ts.get("tools") if isinstance(ts, dict) else None
+        if not isinstance(tools, list):
+            continue
+        for td in tools:
+            if isinstance(td, dict) and str(td.get("id") or "").strip() == tool_id:
+                return td
+    return None
+
+
+def tool_description(tool_id: str) -> str:
+    """What a tool does, without parameter syntax (native function ``description``)."""
+    tid = (tool_id or "").strip()
+    if tid == SECOND_OPINION_TOOL_ID:
+        return SECOND_OPINION_DESCRIPTION
+    if tid in CORE_TOOL_DESCRIPTIONS:
+        return CORE_TOOL_DESCRIPTIONS[tid]
+    td = _plugin_tool_record(tid)
+    if td is not None:
+        return str(td.get("description") or "").strip() or tid
+    from agentlib.tools import mcp_registry
+
+    doc = mcp_registry.prompt_doc(tid)
+    return str(doc).split("\n", 1)[0].strip() if doc else tid
+
+
+def tool_parameters_text(tool_id: str) -> str:
+    """One-line parameter summary rendered from the tool's JSON Schema (required first)."""
+    schema = tool_parameters_schema(tool_id)
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or not props:
+        return ""
+    required = [str(x) for x in (schema.get("required") or [])]
+    names = [n for n in required if n in props] + [n for n in props if n not in required]
+    bits: list[str] = []
+    for name in names:
+        spec = props.get(name) if isinstance(props.get(name), dict) else {}
+        typ = str(spec.get("type") or "value")
+        opt = "" if name in required else ", optional"
+        desc = str(spec.get("description") or "").strip().rstrip(".")
+        bits.append(f"{name} ({typ}{opt})" + (f": {desc}" if desc else ""))
+    return "; ".join(bits) + "."
+
+
+def tool_prompt_doc(tool_id: str) -> str:
+    """Tool-list line for prompts that describe tools in text (JSON tool-call mode).
+
+    Core tools are rendered from their description + schema. A plugin's ``prompt_doc`` and an
+    MCP server's prompt line are used as written.
+    """
+    tid = (tool_id or "").strip()
+    if tid != SECOND_OPINION_TOOL_ID and tid not in CORE_TOOL_DESCRIPTIONS:
+        from agentlib.tools import mcp_registry
+        from agentlib.tools.plugins import plugin_tool_prompt_doc
+
+        custom = plugin_tool_prompt_doc(tid) or mcp_registry.prompt_doc(tid)
+        if custom:
+            return custom
+    params = tool_parameters_text(tid)
+    line = f"{tid}: {tool_description(tid)}"
+    return f"{line} Parameters: {params}" if params else line
+
+
 def ollama_function_tool_definition(tool_id: str) -> Optional[dict[str, Any]]:
     """Build one OpenAI/Ollama-style tool entry for ``tool_id``."""
     params = tool_parameters_schema(tool_id)
     if params is None:
         return None
-    doc = CORE_TOOL_PROMPT_DOCS.get(tool_id, tool_id)
-    if tool_id == SECOND_OPINION_TOOL_ID:
-        doc = (
-            "second_opinion — Request an independent reviewer model before finalizing. "
-            "parameters.draft_answer (string), parameters.rationale (non-empty string)."
-        )
-    else:
-        from agentlib.tools import mcp_registry
-        from agentlib.tools.plugins import plugin_tool_prompt_doc
-
-        doc = (
-            plugin_tool_prompt_doc(tool_id)
-            or mcp_registry.prompt_doc(tool_id)
-            or CORE_TOOL_PROMPT_DOCS.get(tool_id, tool_id)
-        )
-    first_line = str(doc).split("\n", 1)[0].strip()
-    description = first_line if first_line else tool_id
     return {
         "type": "function",
         "function": {
             "name": tool_id,
-            "description": description,
+            "description": tool_description(tool_id),
             "parameters": params,
         },
     }
@@ -463,131 +514,90 @@ def tool_transport_uses_native(*, tool_call_mode: str, primary_profile=None) -> 
 
 
 def tool_call_only_nudge(*, tool_call_mode: str, primary_profile=None) -> str:
-    """Short suffix for user_info gates when the model must call a tool instead of answering."""
+    """Short suffix for gates where the model must call a tool instead of answering."""
     if tool_transport_uses_native(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            "Call the required tool using the native function-calling API (tool_calls), "
-            "not JSON {\"action\":\"tool_call\",...} text in message content."
-        )
-    return "Respond with JSON tool_call only."
+        return "Call the tool now."
+    return "Respond with a JSON tool_call only."
 
 
 def _native_mode(*, tool_call_mode: str, primary_profile=None) -> bool:
     return tool_transport_uses_native(tool_call_mode=tool_call_mode, primary_profile=primary_profile)
 
 
+# The messages below are sent to the model when its last reply could not be used. Native-mode
+# wording never spells out the JSON tool-call shape: showing a small model the format it must
+# not write makes it write it.
+
 def invalid_agent_response_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
-    """User nudge when the model response could not be parsed as answer or tool call."""
+    """Nudge when the model response could not be read as an answer or a tool call."""
     if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
         return (
-            "Your last message was not a valid tool call or answer. "
-            "To call a native tool, use the function-calling API (tool_calls), not bare parameter JSON in message text. "
-            "To answer the user, reply with plain text. "
-            f'To request review before finishing, call the native tool {SECOND_OPINION_TOOL_ID!r}.'
+            "Your last message could not be used. "
+            "Either call one of your tools, or reply to the user in plain text."
         )
     return (
-        "Your last message was not valid agent JSON. "
-        "Respond with JSON only and include a non-null string action. "
-        'Use {"action":"tool_call","tool":<one of the allowed tools>,'
-        '"parameters":{...}} or {"action":"answer","answer":"..."}.'
+        "Your last message was not valid JSON for this agent. Reply with one JSON object: "
+        '{"action":"tool_call","tool":"TOOL_NAME","parameters":{...}} or '
+        '{"action":"answer","answer":"..."}.'
     )
 
 
 def truncated_json_recovery_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
     if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            "Your last response looked truncated or malformed. "
-            "Reply with plain text, issue a native tool_calls request, or send one complete JSON object."
-        )
+        return "Your last message was cut off. Send it again in full: call a tool, or reply in plain text."
     return (
-        "Your last response looked like a JSON object but it was truncated/malformed "
-        "(missing closing braces/quotes). Respond again with a SINGLE valid JSON object "
-        "and no other text."
+        "Your last message was cut off (the JSON object was not closed). "
+        "Send it again as one complete JSON object and nothing else."
     )
 
 
 def garbled_answer_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
     if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
         return (
-            "Your last reply was a broken JSON or code fragment (escaped \\n literals, truncated braces), "
-            "not a readable answer for the user. "
-            "Reply with plain text containing the full script or explanation. "
-            "If you need to run Python, use native tool_calls for call_python with syntactically valid code only—"
-            "no prose inside the code string."
+            "Your last reply was a broken code fragment, not something the user can read. "
+            "Reply in plain text with the full script or explanation. "
+            "To run Python instead, call call_python with valid Python code only."
         )
     return (
-        "Your last reply was a broken JSON or code fragment, not a readable answer. "
-        'Respond with {"action":"answer","answer":"..."} where answer is the complete script or explanation '
-        "as plain text (real newlines, not \\\\n escape sequences). "
-        "For call_python, parameters.code must be valid Python only—no explanations mixed in."
+        "Your last reply was a broken code fragment, not something the user can read. "
+        'Reply with {"action":"answer","answer":"..."} where answer is the full script or explanation '
+        "as plain text with real line breaks. "
+        "To run Python instead, the call_python code parameter must be valid Python only."
     )
 
 
 def missing_answer_field_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
     if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            'Your JSON had action "answer" but was missing a non-empty string field "answer". '
-            "Reply with plain text, or send "
-            '{"action":"answer","answer":"..."} with a non-empty answer string.'
-        )
+        return "Your last message had no answer text. Reply to the user in plain text."
     return (
-        'Your JSON had action "answer" but was missing a non-empty string field "answer". '
-        "Respond again with a SINGLE valid JSON object in this exact shape:\n"
-        '{"action":"answer","answer":"..."}\n'
-        "No other keys, and no other text."
+        'Your last message had "action":"answer" but no answer text. '
+        'Reply with {"action":"answer","answer":"..."} with your reply in the answer string.'
     )
 
 
 def deliverable_full_document_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
-    if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            "Your answer is too short to be the requested multi-page document. "
-            "Use read_file to load the written file, then reply with plain text containing the FULL document "
-            "(the user asked for the document itself). "
-            "If the file is still too short, expand it with write_file and read_file again."
-        )
+    tail = (
+        "then reply in plain text with the FULL document"
+        if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile)
+        else "then put the FULL document text in the answer string"
+    )
     return (
-        "Your answer is too short to be the requested multi-page document. "
-        "Use read_file to load the written file, then respond with action answer whose "
-        "answer field contains the FULL document text (the user asked for the document itself). "
-        "If the file is still too short, expand it with write_file and read_file again."
+        "Your answer is too short to be the document the user asked for. "
+        f"Use read_file to load the file you wrote, {tail}. "
+        "If the file itself is too short, expand it with write_file and read it again."
     )
 
 
 def second_opinion_missing_rationale_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
-    if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            f"The {SECOND_OPINION_TOOL_ID} tool requires a non-empty rationale parameter. "
-            f"Call {SECOND_OPINION_TOOL_ID!r} via native tool_calls with draft_answer and rationale."
-        )
-    return (
-        f"The {SECOND_OPINION_TOOL_ID} tool requires a non-empty rationale parameter. "
-        '{"action":"tool_call","tool":"second_opinion","parameters":{"draft_answer":"...","rationale":"..."}}'
-    )
+    return f"The {SECOND_OPINION_TOOL_ID} tool needs both draft_answer and a non-empty rationale. Call it again with both."
 
 
 def second_opinion_unavailable_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
-    if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            "Second opinion is not available in this session. "
-            "Reply with plain text as your final answer."
-        )
-    return (
-        "Second opinion is not available in this session. Respond with JSON only using "
-        '{"action":"answer","answer":"...","next_action":"finalize","rationale":"..."}.'
-    )
+    return "A second opinion is not available in this session. Give the user your final answer now."
 
 
 def second_opinion_limit_user_content(*, tool_call_mode: str, primary_profile=None) -> str:
-    if _native_mode(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            "Second opinion limit reached for this session. "
-            "Reply with plain text as your final answer."
-        )
-    return (
-        "Second opinion limit reached for this session. Respond with JSON only using "
-        '{"action":"answer","answer":"...","next_action":"finalize","rationale":"..."}.'
-    )
+    return "The second-opinion limit for this session is reached. Give the user your final answer now."
 
 
 def web_search_required_user_content(
@@ -598,17 +608,8 @@ def web_search_required_user_content(
     primary_profile=None,
     lead_in: str = "Before answering",
 ) -> str:
-    """User message injected when web verification is required before answering."""
+    """Message injected when web verification is required before answering."""
     q = (suggested_query or "").strip()
     tool = (tool_name or "search_web").strip()
-    if tool_transport_uses_native(tool_call_mode=tool_call_mode, primary_profile=primary_profile):
-        return (
-            f"{lead_in}, you MUST call the native tool {tool!r} (function calling API).\n"
-            f"Do not emit JSON {{\"action\":\"tool_call\",...}} text for this tool.\n"
-            f'Suggested query parameter: "{q}"'
-        )
-    return (
-        f"{lead_in}, you MUST call the tool {tool}.\n"
-        "Respond with JSON only in tool_call form.\n"
-        f'Suggested query: "{q}"'
-    )
+    nudge = tool_call_only_nudge(tool_call_mode=tool_call_mode, primary_profile=primary_profile)
+    return f'{lead_in}, check the web: call {tool}. Suggested query: "{q}". {nudge}'

@@ -22,7 +22,6 @@ from .routing import (
     format_unknown_tool_hint,
     normalize_tool_name,
     register_tool_aliases,
-    tool_policy_runner_text,
 )
 
 __all__ = [
@@ -44,7 +43,6 @@ __all__ = [
     "run_command",
     "search_web",
     "tail_file",
-    "tool_policy_runner_text",
     "write_file",
 ]
 

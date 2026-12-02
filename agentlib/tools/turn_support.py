@@ -426,54 +426,32 @@ def tool_result_user_message(
     tool_output_max: int,
     scalar_to_str_fn=scalar_to_str,
     native_transport: bool = False,
+    bare: bool = False,
 ) -> str:
-    """User follow-up after a tool run so the model reads output and stops re-querying."""
-    params_s = json.dumps(params, ensure_ascii=False) if params else "{}"
+    """Text that returns a tool's output to the model.
+
+    ``bare=True`` gives the content of a native ``tool`` role message: the (length-capped)
+    output plus any hint, and nothing else. Otherwise the result is delivered as a user
+    message (JSON tool-call mode has no tool role) with a one-line header and a one-line
+    reminder of what to do next. Web advice is only attached to web tools that failed.
+    """
+    _ = params, scalar_to_str_fn
     max_len = max(1, int(tool_output_max))
     body = result if isinstance(result, str) else str(result)
     if len(body) > max_len:
-        body = body[:max_len] + "\n...[truncated for length; use what is shown above]"
-    extra = f"\n{deliverable_reminder}\n" if deliverable_reminder else ""
-    wfh = web_tool_result_followup_hint((tool or ""), body)
-    wfn = f"\n--- Web tool follow-up hint ---\n{wfh}\n" if wfh else ""
+        body = body[:max_len] + "\n...[output truncated]"
+    notes = [n for n in (web_tool_result_followup_hint(tool or "", body), deliverable_reminder.strip()) if n]
+    text = body + ("\n\n" + "\n".join(f"[Note: {n}]" for n in notes) if notes else "")
+    if bare:
+        return text
     if native_transport:
-        answer_hint = (
-            "If the user’s question is now answered, reply with plain text (preferred) or "
-            '{"action":"answer","answer":"..."}. '
-        )
-        tool_hint = (
-            "Only call another tool if the output above is empty, is clearly an error, "
-            "or is still missing facts you need — use native tool_calls for native tools, "
-            'or JSON {"action":"tool_call",...} for JSON-only tools. '
-            "Do not repeat the same tool with the same parameters unless that step failed."
-        )
-        respond_with = "respond naturally"
+        next_step = "If you need more, call another tool. Otherwise answer the user."
     else:
-        answer_hint = (
-            "If the user’s question is now answered, respond with "
-            '{"action":"answer","answer":"..."} '
-            "and nothing else. "
+        next_step = (
+            "Reply with one JSON object: another tool_call if you still need something, "
+            'otherwise {"action":"answer","answer":"..."}.'
         )
-        tool_hint = (
-            'Only use {"action":"tool_call",...} if the output above is empty, is clearly an error, '
-            "or is still missing facts you need (or contains conflicting/ambiguous facts that you must resolve) — "
-            "and do not repeat the same tool with the same parameters as a previous step unless that step failed."
-        )
-        respond_with = "respond with JSON only"
-    return (
-        f"Tool `{tool}` finished.\n"
-        f"Parameters: {params_s}\n\n"
-        f"Output:\n{body}\n\n"
-        f"{extra}{wfn}"
-        f"Using the output above (and earlier steps in this chat if any), {respond_with}. "
-        "IMPORTANT: Treat tool output as authoritative. If the tool output conflicts with your prior knowledge "
-        "or training data, trust the tool output. "
-        "If the tool output does not contain any concrete sources/URLs, treat it as insufficient for factual claims "
-        "that could be outdated, and call your enabled web search tool again with a better query or call fetch_page on a credible URL. "
-        "If snippets are not enough to verify or resolve ambiguity, use fetch_page on a credible URL "
-        "(do NOT use run_command with curl/wget to scrape web pages). "
-        f"{answer_hint}{tool_hint}"
-    )
+    return f"Result of {tool}:\n{text}\n\n{next_step}"
 
 
 def tool_result_indicates_retryable_failure(tool: str, result) -> bool:

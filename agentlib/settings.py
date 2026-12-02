@@ -52,6 +52,10 @@ DEFAULT_SETTINGS: dict = {
         "context_target_frac": 0.55,
         "context_keep_tail_messages": 12,
         "router_transcript_max_messages": 80,
+        # Web verification (off by default). When True, each turn first asks a router model call
+        # whether a web search is required, and answers are held back until a page has been
+        # fetched. Costs 2-3 extra model calls per turn.
+        "web_verification": False,
         # Agent loop budgets (per user turn): model iterations + web-verification tool caps.
         "max_agent_steps": 30,
         "max_agent_steps_web": 15,

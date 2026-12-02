@@ -155,8 +155,13 @@ def run_main(
     stub_download_file: Optional[Callable[..., str]] = None,
     stub_call_python: Optional[Callable[..., str]] = None,
     raw_stdout: bool = False,
+    web_verification: Optional[bool] = None,
+    tool_call_mode: Optional[str] = None,
 ) -> str:
     """Run ``agentlib.app.main(argv)`` capturing stdout.
+
+    ``agent.web_verification`` is off by default in the product; here it is switched on when a
+    test supplies ``route_web`` / ``route_after_answer`` (or passes ``web_verification=True``).
 
     By default only the answer body is returned (Draft/Final labels and anything printed
     before ``Final:`` are stripped). Pass ``raw_stdout=True`` to assert on tool/log lines.
@@ -194,6 +199,11 @@ def run_main(
         return route_after_answer
 
     app = build_test_app(monkeypatch)
+    if web_verification is None:
+        web_verification = route_web is not None or route_after_answer is not None
+    app.settings.set(("agent", "web_verification"), bool(web_verification))
+    if tool_call_mode is not None:
+        app.settings.set(("agent", "tool_call_mode"), tool_call_mode)
     from agentlib.tools import builtins as tool_builtins
     monkeypatch.setattr(app, "call_ollama_chat", fake_call_ollama_chat)
     app._cached_turn_deps = None

@@ -95,6 +95,4 @@ class ToolRegistry:
     def describe_tool_call_contract(self, tool_id: str) -> str:
         return routing.describe_tool_call_contract(tool_id)
 
-    def tool_policy_runner_text(self, enabled_tools: Optional[AbstractSet[str]]) -> str:
-        return routing.tool_policy_runner_text(enabled_tools)
 

@@ -1327,6 +1327,23 @@ class AgentSession:
             "on how to do things.  You should read it and import it into this conversation we are having."
         )
 
+    def _web_router_query(self, user_query: str, today_str: str, enabled_tools) -> Optional[str]:
+        """Search query the turn must run first, or None.
+
+        Only when ``agent.web_verification`` is on: the router is an extra model call per turn.
+        """
+        if not self.settings.get_bool(("agent", "web_verification"), False):
+            return None
+        if self._deliverable_skip_mandatory_web(user_query):
+            return None
+        return self._route_requires_websearch(
+            user_query,
+            today_str,
+            self.primary_profile,
+            enabled_tools,
+            transcript_messages=self.messages,
+        )
+
     def _execute_user_request(self, user_query: str) -> tuple[bool, Optional[str]]:
         """One normal REPL turn: append messages and run the agent loop."""
         from agentlib.llm import streaming as llm_streaming
@@ -1372,15 +1389,7 @@ class AgentSession:
                 detail=d0,
             )
         sprompt0 = (self.skills_map.get(sid0) or {}).get("prompt") if sid0 else None
-        router_query = self._route_requires_websearch(
-            user_query,
-            today_str,
-            self.primary_profile,
-            et_turn,
-            transcript_messages=self.messages,
-        )
-        if self._deliverable_skip_mandatory_web(user_query):
-            router_query = None
+        router_query = self._web_router_query(user_query, today_str, et_turn)
         web_required = bool(router_query)
         agent_system_message, turn_user = self._prepare_agent_turn_messages(
             user_query,
@@ -1393,6 +1402,7 @@ class AgentSession:
             enabled_tools=et_turn,
             system_instruction_override=self.session_system_prompt,
             skill_suffix=sprompt0,
+            cwd=self.session_cwd,
         )
         self.messages.append({"role": "user", "content": turn_user})
         _mw = preferred_web_search_tool(et_turn)
@@ -1498,15 +1508,7 @@ class AgentSession:
             )
         today_str = self._today_str()
         deliverable_wanted = self._user_wants_written_deliverable(req)
-        router_query = self._route_requires_websearch(
-            req,
-            today_str,
-            self.primary_profile,
-            et_turn,
-            transcript_messages=self.messages,
-        )
-        if self._deliverable_skip_mandatory_web(req):
-            router_query = None
+        router_query = self._web_router_query(req, today_str, et_turn)
         web_required = bool(router_query)
         steps, raw_plan = self._skill_plan_steps(
             user_request=req,
@@ -1559,6 +1561,7 @@ class AgentSession:
                     enabled_tools=et_step,
                     system_instruction_override=self.session_system_prompt,
                     skill_suffix=sprompt0,
+                    cwd=self.session_cwd,
                 )
                 self.messages.append({"role": "user", "content": step_user_msg})
                 _mw_step = preferred_web_search_tool(et_step)
@@ -1627,6 +1630,7 @@ class AgentSession:
             enabled_tools=et_turn,
             system_instruction_override=self.session_system_prompt,
             skill_suffix=skill_prompt,
+            cwd=self.session_cwd,
         )
         self.messages.append({"role": "user", "content": skill_user})
         _mw2 = preferred_web_search_tool(et_turn)

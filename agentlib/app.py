@@ -221,6 +221,10 @@ class AgentApp:
             return "medium"
         return True
 
+    def web_verification_enabled(self) -> bool:
+        """``agent.web_verification``: router calls and must-verify-on-the-web answer gates."""
+        return bool(self.settings_get_bool(("agent", "web_verification"), False))
+
     def ollama_tool_call_mode(self) -> str:
         from agentlib.llm.calls import DEFAULT_TOOL_CALL_MODE, normalize_tool_call_mode
 
@@ -787,7 +791,9 @@ class AgentApp:
                 msgs, prof, tools, verbose=verbose, **kwargs
             ),
             parse_agent_json=lambda t: agent_json.parse_agent_json(t, self.agent_json_deps()),
-            deliverable_followup_block=lambda p: deliverable_followup_block(p, scalar_to_str),
+            deliverable_followup_block=lambda p, native=False: deliverable_followup_block(
+                p, scalar_to_str, native=native
+            ),
             answer_missing_written_body=answer_missing_written_body,
             scalar_to_str=lambda x, default="": scalar_to_str(x, default),
             hosted_review_ready=lambda cloud, reviewer: self.hosted_review_ready(cloud, reviewer),
@@ -885,6 +891,7 @@ class AgentApp:
             call_mcp_tool=lambda tid, p: self.call_mcp_tool(tid, p),
             ollama_tool_call_mode=self.ollama_tool_call_mode,
             show_draft_enabled=lambda: self.settings_get_bool(("agent", "show_draft"), False),
+            web_verification_enabled=self.web_verification_enabled,
         )
         if agent_progress is None:
             self._cached_turn_deps = deps
@@ -938,6 +945,10 @@ class AgentApp:
             "Interactive REPL tips:\n"
             "  - Type /help for commands.\n"
             "  - Use /set ... to view/set config and /set save to persist.\n"
+            "\n"
+            "Web verification (prefs group agent):\n"
+            "  web_verification (false)       Ask a router model call whether each request needs the web and\n"
+            "                                 hold answers until a page is fetched. 2-3 extra model calls per turn.\n"
             "\n"
             "Agent loop budgets (prefs group agent; defaults in parentheses):\n"
             "  max_agent_steps (30)           Max model iterations when web verification is off.\n"
@@ -1110,6 +1121,7 @@ class AgentApp:
         enabled_tools: Optional[AbstractSet[str]] = None,
         system_instruction_override: Optional[str] = None,
         skill_suffix: Optional[str] = None,
+        cwd: Optional[str] = None,
     ) -> str:
         """System message for one agent turn (one-shot CLI and sessions use the same builder)."""
         prof = primary_profile or default_primary_llm_profile()
@@ -1125,8 +1137,8 @@ class AgentApp:
             skill_suffix=skill_suffix,
             ollama_model=effective_ollama_model_from_profile(prof, self.ollama_model()),
             hosted_review_ready=self.hosted_review_ready,
-            tool_policy_runner_text=self.registry.tool_policy_runner_text,
             tool_call_mode=self.ollama_tool_call_mode(),
+            cwd=cwd,
         )
 
     def prepare_agent_turn_messages(
@@ -1143,6 +1155,7 @@ class AgentApp:
         system_instruction_override: Optional[str] = None,
         skill_suffix: Optional[str] = None,
         continuation: bool = False,
+        cwd: Optional[str] = None,
     ) -> tuple:
         """Return ``(system_message, user_content)`` for one session turn."""
         system = self.build_agent_system_message(
@@ -1155,6 +1168,7 @@ class AgentApp:
             enabled_tools=enabled_tools,
             system_instruction_override=system_instruction_override,
             skill_suffix=skill_suffix,
+            cwd=cwd,
         )
         user = prompts.interactive_turn_user_content(user_query, continuation=continuation)
         return system, user
@@ -1529,6 +1543,7 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
         reviewer_hosted_profile=reviewer_hosted_profile,
         enabled_tools=frozenset(enabled_tools),
         system_instruction_override=sys_prompt_override,
+        cwd=os.getcwd(),
     )
 
     if load_context_path:
@@ -1551,11 +1566,11 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
             }
         ]
 
-    router_query = app0.route_requires_websearch(
-        user_query, today_str, primary_profile, frozenset(enabled_tools), transcript_messages=messages
-    )
-    if deliverable_skip_mandatory_web(user_query):
-        router_query = None
+    router_query = None
+    if app0.web_verification_enabled() and not deliverable_skip_mandatory_web(user_query):
+        router_query = app0.route_requires_websearch(
+            user_query, today_str, primary_profile, frozenset(enabled_tools), transcript_messages=messages
+        )
     web_required = bool(router_query)
     _mw_run = preferred_web_search_tool(frozenset(enabled_tools))
     if router_query and _mw_run:

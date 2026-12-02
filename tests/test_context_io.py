@@ -61,6 +61,7 @@ def test_save_context_via_run_main(tmp_path: Path, monkeypatch):
             fin,
             fin,
         ],
+        web_verification=True,
     )
     data = json.loads(out_path.read_text(encoding="utf-8"))
     assert data["user_query"] == "hello"

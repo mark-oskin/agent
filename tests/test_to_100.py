@@ -655,7 +655,7 @@ def test_cli_disable_enable_tool_flags(monkeypatch):
             j(action="answer", answer="draft"),
             j(action="answer", answer="hi"),
         ],
-        route_web=None,
+        web_verification=True,
     )
     assert out == "hi"
 
@@ -693,7 +693,7 @@ def test_cli_enable_tool_accepts_user_alias(monkeypatch):
             j(action="answer", answer="draft"),
             j(action="answer", answer="hi"),
         ],
-        route_web=None,
+        web_verification=True,
     )
     assert out == "hi"
 

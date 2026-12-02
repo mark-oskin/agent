@@ -11,6 +11,7 @@ It can run as:
 
 - Sends your request (plus conversation history) to the model using **native Ollama tool calling** by default (`agent.tool_call_mode: native`), with a **`json`** fallback that parses structured **`tool_call` / `answer`** objects from assistant text when needed.
 - **Core tools** cover web (DuckDuckGo search, fetch HTML), the filesystem, `git`, shell commands, and in-process Python.
+- **Web verification is opt-in.** By default the model decides when to search. `/set agent set web_verification true` adds a router check on every request and holds answers until a page has been fetched — better grounding for current events, at 2–3 extra model calls per turn.
 - **Plugin toolsets** add optional tools from a `tools/` directory, gated by your settings and per-request routing.
 - **Skills** (JSON in `skills/`) specialize behavior with extra prompt text, optional **multi-step workflows**, and a tighter **tool allowlist** when a skill matches.
 - A **context window** helper can summarize older turns when the transcript grows; settings live in `~/.agent.json` and the REPL.

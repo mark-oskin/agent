@@ -166,30 +166,34 @@ def _transcript_append_assistant_user(
     messages.append({"role": "user", "content": user_content})
 
 
-def _transcript_append_tool_followup(
+def _transcript_append_tool_result(
     messages: list,
     raw_msg: Optional[dict],
     response_text: str,
     tool: str,
-    result: str,
-    user_followup: str,
     *,
+    tool_message_content: str,
+    user_message_content: str,
     native_transport: bool,
 ) -> None:
-    asst = assistant_transcript_message(
-        raw_msg, fallback_content=response_text, use_provider_shape=native_transport
-    )
-    body = result if isinstance(result, str) else str(result)
+    """Record the assistant's tool call and the tool's output — once.
+
+    A native tool call gets a ``tool`` role reply. A tool call written as JSON text (JSON mode,
+    or a native-mode model that fell back to text) has no tool role to answer, so the output
+    goes back as a user message.
+    """
     if native_transport and isinstance(raw_msg, dict) and raw_msg.get("tool_calls"):
-        tc_id = first_tool_call_id(raw_msg.get("tool_calls"))
-        messages.append(asst)
-        messages.append(tool_transcript_message(tool, body, tool_call_id=tc_id))
-        if user_followup:
-            messages.append({"role": "user", "content": user_followup})
+        messages.append(
+            assistant_transcript_message(raw_msg, fallback_content=response_text, use_provider_shape=True)
+        )
+        messages.append(
+            tool_transcript_message(
+                tool, tool_message_content, tool_call_id=first_tool_call_id(raw_msg.get("tool_calls"))
+            )
+        )
     else:
         messages.append({"role": "assistant", "content": response_text})
-        if user_followup:
-            messages.append({"role": "user", "content": user_followup})
+        messages.append({"role": "user", "content": user_message_content})
 
 
 def run_agent_conversation_turn(
@@ -246,6 +250,7 @@ def run_agent_conversation_turn(
     verified_by_fetch = False
     forced_tool_attempt_after_refusal = False
     tool_call_mode = deps.ollama_tool_call_mode()
+    web_verification = bool(deps.web_verification_enabled())
     include_second_opinion = bool(
         second_opinion_enabled
         or deps.hosted_review_ready(cloud_ai_enabled, reviewer_hosted_profile)
@@ -411,7 +416,7 @@ def run_agent_conversation_turn(
                     messages,
                     raw_ollama_msg,
                     response_text,
-                    deps.deliverable_followup_block(deliverable_path),
+                    deps.deliverable_followup_block(deliverable_path, native=native_transport),
                     native_transport=native_transport,
                 )
                 continue
@@ -440,14 +445,17 @@ def run_agent_conversation_turn(
                     )
                 else:
                     msg = (
-                        f"Use the {SECOND_OPINION_TOOL_ID} native tool instead of next_action in JSON. "
-                        f"Call {SECOND_OPINION_TOOL_ID!r} via tool_calls with draft_answer and rationale."
+                        f"To get a review, call the {SECOND_OPINION_TOOL_ID} tool with draft_answer "
+                        "and rationale."
                     )
                 _transcript_append_assistant_user(
                     messages, raw_ollama_msg, response_text, msg, native_transport=native_transport
                 )
                 continue
-            if not reviewed_tool_need and not tool_executed:
+            # First tool-free answer: optionally make the model reconsider. Only when web
+            # verification is on (agent.web_verification) or a written deliverable is expected;
+            # otherwise the answer stands and no extra model calls are made.
+            if not reviewed_tool_need and not tool_executed and (web_verification or deliverable_wanted):
                 reviewed_tool_need = True
                 messages.append(
                     assistant_transcript_message(
@@ -457,16 +465,16 @@ def run_agent_conversation_turn(
                     )
                 )
                 proposed = response_data.get("answer") or ""
-                router_q2 = deps.route_requires_websearch_after_answer(
-                    user_query,
-                    today_str,
-                    proposed,
-                    primary_profile,
-                    et,
-                    transcript_messages=messages,
-                )
-                if deps.deliverable_skip_mandatory_web(user_query):
-                    router_q2 = None
+                router_q2 = None
+                if web_verification and not deps.deliverable_skip_mandatory_web(user_query):
+                    router_q2 = deps.route_requires_websearch_after_answer(
+                        user_query,
+                        today_str,
+                        proposed,
+                        primary_profile,
+                        et,
+                        transcript_messages=messages,
+                    )
                 if router_q2:
                     messages.append(
                         {
@@ -482,11 +490,17 @@ def run_agent_conversation_turn(
                     )
                     continue
                 if deliverable_wanted:
-                    follow = deps.deliverable_first_answer_followup(user_query, proposed)
+                    follow = deps.deliverable_first_answer_followup(
+                        user_query, proposed, native=native_transport
+                    )
                 elif deps.is_self_capability_question(user_query):
-                    follow = deps.self_capability_followup(user_query, proposed)
+                    follow = deps.self_capability_followup(
+                        user_query, proposed, native=native_transport
+                    )
                 else:
-                    follow = deps.tool_need_review_followup(user_query, proposed, et)
+                    follow = deps.tool_need_review_followup(
+                        user_query, proposed, et, native=native_transport
+                    )
                 messages.append({"role": "user", "content": follow})
                 continue
             messages.append(
@@ -847,20 +861,22 @@ def run_agent_conversation_turn(
             if deliverable_wanted and deliverable_path and not deliverable_read_ok:
                 deliverable_reminder = (
                     f"Goal reminder (user request): {user_query}\n"
-                    + deps.deliverable_followup_block(deliverable_path)
+                    + deps.deliverable_followup_block(deliverable_path, native=native_transport)
                 )
             elif deliverable_wanted and not deliverable_path:
                 deliverable_reminder = (
                     f"Goal reminder (user request): {user_query}\n"
                     "If you will satisfy this with write_file, plan to read_file that same path before answering."
                 )
-            _transcript_append_tool_followup(
+            _transcript_append_tool_result(
                 messages,
                 raw_ollama_msg,
                 response_text,
                 tool,
-                result,
-                deps.tool_result_user_message(
+                tool_message_content=deps.tool_result_user_message(
+                    tool, params, result, deliverable_reminder=deliverable_reminder, bare=True
+                ),
+                user_message_content=deps.tool_result_user_message(
                     tool,
                     params,
                     result,

@@ -522,7 +522,11 @@ def test_prompt_templates_resolve_overlay_and_full(tmp_path):
     from agentlib import prompts as agent_prompts
 
     coding = agent_prompts.resolve_prompt_template_text("coding", templates)
-    assert isinstance(coding, str) and len(coding) > 1000
+    assert isinstance(coding, str)
+    assert coding.startswith(agent_prompts.DEFAULT_PROMPT_PLACEHOLDER)
+    expanded = agent_prompts.effective_system_instruction_text_for_tools(coding, frozenset())
+    assert expanded.startswith(agent_prompts.JSON_SYSTEM_INSTRUCTIONS)
+    assert "minimal risk" in expanded
     # full template overrides base.
     templates2 = dict(templates)
     templates2["xfull"] = {"kind": "full", "text": "FULL PROMPT"}
@@ -629,6 +633,20 @@ def test_main_simple_answer_no_web(monkeypatch):
         route_web=None,
         route_after_answer=None,
     )
+    # Web verification is off by default: the first answer stands, with no review call.
+    assert out == "first"
+
+
+def test_main_simple_answer_reviewed_when_web_verification_on(monkeypatch):
+    out = run_main(
+        monkeypatch,
+        ["hello"],
+        [
+            json.dumps({"action": "answer", "answer": "first"}),
+            json.dumps({"action": "answer", "answer": "final"}),
+        ],
+        web_verification=True,
+    )
     assert out == "final"
 
 
@@ -640,8 +658,7 @@ def test_no_web_skips_fetch_page_requirement(monkeypatch):
             json.dumps({"action": "answer", "answer": "first"}),
             json.dumps({"action": "answer", "answer": "final"}),
         ],
-        route_web=None,
-        route_after_answer=None,
+        web_verification=True,
     )
     assert out == "final"
 
@@ -923,7 +940,7 @@ def test_malformed_action_recovered(monkeypatch):
         monkeypatch,
         ["q"],
         [
-            "not json",
+            json.dumps({"action": None, "note": "incomplete"}),
             json.dumps({"action": "answer", "answer": "fixed"}),
         ],
         route_web=None,
@@ -1225,8 +1242,10 @@ def test_self_capability_followup_lists_tools():
     from agentlib.routing_followups import self_capability_followup
 
     msg = self_capability_followup("What can you do?", "meta only")
-    assert "search_web" in msg and "call_python" in msg
     assert "directly" in msg.lower()
+    assert '"action":"answer"' in msg
+    native = self_capability_followup("What can you do?", "meta only", native=True)
+    assert "plain text" in native and "JSON" not in native and "action" not in native
 
 
 def test_deliverable_first_answer_followup_demands_artifact():
@@ -1237,7 +1256,9 @@ def test_deliverable_first_answer_followup_demands_artifact():
         "No web search is needed because this is timeless.",
     )
     assert "full text" in msg.lower()
-    assert "web search" in msg.lower()
+    assert '"action":"answer"' in msg
+    native = deliverable_first_answer_followup("Write a letter.", "x", native=True)
+    assert "plain text" in native and "action" not in native
 
 
 def test_user_wants_written_deliverable_false():

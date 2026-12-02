@@ -36,6 +36,6 @@ description: Built-in tool ids always available to the model; disable per sessio
 
 ## Parameter details
 
-The strings the model sees under “Parameters per tool” are maintained in `CORE_TOOL_PROMPT_DOCS` in `agentlib/tools/routing.py`. If behavior differs from a summary here, treat that dict as source of truth.
+What the model is told about each core tool comes from two places: the description in `CORE_TOOL_DESCRIPTIONS` (`agentlib/tools/routing.py`) and the parameter schema in `agentlib/llm/tool_schemas.py`. In native tool-calling mode they are sent as the function definition; in `json` mode the same two are rendered into the tool list in the system prompt. **`/set tools describe <tool-id>`** prints both. If behavior differs from a summary here, treat those as the source of truth.
 
 **See also:** [session_command](session-command.md), [Plugin toolsets](plugin-toolsets.md), [REPL session & context](repl-session.md), [Settings (`/set`)](settings-repl.md), [README § Tools](../README.md#tools).

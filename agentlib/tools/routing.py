@@ -69,75 +69,52 @@ CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 )
 
 
-# Single source of truth for tool-call prompt docs (core tools).
-# These strings are rendered into the system prompt under "Parameters per tool".
-CORE_TOOL_PROMPT_DOCS: dict[str, str] = {
+# What each core tool does and when to use it. This is the single description of a core tool:
+# it is sent as the native function ``description`` and, together with the parameter schema in
+# ``agentlib/llm/tool_schemas.py``, rendered into the JSON-mode tool list and ``/set tools describe``.
+# Keep these short and free of parameter syntax (the schema carries parameters).
+CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search_web": (
-        "search_web — parameters.query (non-empty string, the web search terms); optional parameters.max_results "
-        "(integer 1–30, how many result rows to parse; default from AGENT_SEARCH_WEB_MAX_RESULTS, else 5). "
-        "Backend is prefs agent.search_web_backend: ddg (default), searxng (needs agent.searxng_url), or brave "
-        "(needs agent.brave_search_api_key)."
+        "Search the web. Returns result titles, URLs and snippets. "
+        "Use it for current or changing facts."
     ),
     "search_web_fetch_top": (
-        "search_web_fetch_top — parameters.query (non-empty string); optional parameters.max_results (1–30) and "
-        "parameters.fetch_top_n (1–10, default 10). Returns web results plus fetched excerpts."
+        "Search the web and also fetch the text of the top result pages. "
+        "Use it when snippets alone will not answer the question."
     ),
-    "fetch_page": (
-        "fetch_page — parameters.url (string) and/or parameters.urls (array of http/https URLs); "
-        "multiple URLs return combined text (batch limit applies)."
-    ),
-    "run_command": "run_command — parameters.command (string, shell command to run).",
-    "use_git": (
-        "use_git — parameters.op (string: status|log|diff|add|commit|push|pull|branch), "
-        "optional parameters.worktree (repo path), parameters.message (for commit), "
-        "parameters.remote / parameters.branch (for push/pull), parameters.staged (boolean, for diff), "
-        "parameters.paths (array of strings for add)."
-    ),
-    "write_file": "write_file — parameters.path (file path string), parameters.content (string to write).",
-    "read_file": "read_file — parameters.path (file path string).",
+    "fetch_page": "Fetch one or more web pages by URL and return their text.",
+    "run_command": "Run a shell command on the user's computer and return its output.",
+    "use_git": "Run a git operation (status, log, diff, add, commit, push, pull or branch) in a repository.",
+    "write_file": "Create a file, or overwrite it, with the given content.",
+    "read_file": "Read a text file and return its contents.",
     "grep": (
-        "grep — parameters.pattern (non-empty Python ``re`` regex string); optional parameters.path "
-        "(file or directory, default ``.``); optional parameters.glob_pattern (e.g. ``*.py``) when searching a directory; "
-        "optional parameters.max_matches (int, default 200, max 5000); optional parameters.max_files (int, default 8000); "
-        "optional parameters.ignore_case (boolean). Returns matching lines as ``path:line:text`` plus a short summary footer."
+        "Search inside files with a regular expression (Python re syntax). "
+        "Returns matching lines as path:line:text."
     ),
-    "list_directory": "list_directory — parameters.path (directory path string).",
-    "download_file": "download_file — parameters.url (source URL string), parameters.path (destination file path).",
-    "tail_file": (
-        "tail_file — parameters.path (file path string); optional: parameters.lines (integer, default 20)."
-    ),
+    "list_directory": "List the files and folders in a directory.",
+    "download_file": "Download a URL and save it to a file.",
+    "tail_file": "Read the last lines of a file.",
     "replace_text": (
-        "replace_text — parameters.path, parameters.pattern (regex string), parameters.replacement (string); "
-        "optional: parameters.replace_all (boolean, default true). "
-        "If the regex matches nowhere, the file is left unchanged and the tool explains why (indentation, "
-        "\\n vs spaces, unescaped . ( ) + * etc.)."
+        "Edit a file by replacing text that matches a regular expression. "
+        "If nothing matches, the file is left unchanged and the result says so."
     ),
     "call_python": (
-        "call_python — parameters.code (string, syntactically valid Python ONLY). "
-        "Tool output includes STDOUT from print() (if any) plus a JSON summary of assigned variables (locals); "
-        "use print for human-readable trace. "
-        "Never put shell/batch/cmd text, pseudo-code, or natural-language document drafts in code; "
-        "those belong in write_file content or in action answer. "
-        "Optional: parameters.globals (object, extra globals). "
-        "Does not define ai() or session — use session_command for /set toggles and /show models."
+        "Run Python code and return what it prints, plus its variables. "
+        "The code must be valid Python only: no shell commands and no prose."
     ),
     "session_command": (
-        "session_command — parameters.command (string, one REPL slash command). "
-        "Runs it immediately and returns the command output (same as the user typing in the REPL). "
-        "Examples: /set thinking show, /show models, /set tools list, /set agent show, /help, /usage. "
-        "Use /turn self <prompt> for blocking answers; /send self <prompt> to queue after this turn. "
-        "Multi-agent host: /fork NAME creates a new lane (e.g. command=\"/fork worker\"); /fork_background NAME "
-        "creates without switching focus; /list shows lane names. Do not use agent_send to create lanes. "
-        "Not allowed: /quit, /while, /skill. "
-        "Answer status questions from the tool result text, not from guesswork. "
-        "Do not use call_python to run slash commands."
+        "Run one of this agent's own slash commands and return its output. "
+        "Use it for questions about this session: /show model (model in use), /show models "
+        "(models available), /set thinking show, /set tools list, /help. "
+        "In the multi-agent TUI, /fork NAME creates a new agent lane and /list shows the lanes. "
+        "It cannot run /quit, /while or /skill."
     ),
 }
 
 
-def core_tool_prompt_doc(tool_id: str) -> str:
-    """Prompt-doc line for a core tool, or empty string if unknown."""
-    return str(CORE_TOOL_PROMPT_DOCS.get(str(tool_id or "").strip(), "") or "")
+def core_tool_description(tool_id: str) -> str:
+    """Description of a core tool, or empty string if unknown."""
+    return str(CORE_TOOL_DESCRIPTIONS.get(str(tool_id or "").strip(), "") or "")
 
 
 TOOL_ALIASES: dict[str, str] = {}
@@ -279,21 +256,6 @@ def effective_enabled_tools_for_turn(
     return frozenset(base)
 
 
-def tool_policy_runner_text(enabled_tools: Optional[AbstractSet[str]]) -> str:
-    e = set(all_known_tools()) if enabled_tools is None else set(enabled_tools)
-    if e == set(all_known_tools()):
-        return ""
-    disabled = sorted(all_known_tools() - e)
-    allowed = sorted(e & all_known_tools())
-    return (
-        "Runner: tool policy — you MUST NOT use tool_call for: "
-        + ", ".join(disabled)
-        + ". Only these tools may be invoked (you have explicit permission to use them): "
-        + ", ".join(allowed)
-        + "."
-    )
-
-
 def describe_tool_call_contract(tool_id: str) -> str:
     tid = (tool_id or "").strip()
     if not tid:
@@ -337,22 +299,13 @@ def describe_tool_call_contract(tool_id: str) -> str:
         out.append("Returns: " + (returns if returns else "string (tool output)"))
         return "\n".join(out)
 
-    core = {
-        "search_web": "parameters.query (string); optional max_results (1–30). Returns: formatted web results string.",
-        "search_web_fetch_top": "parameters.query (string); optional max_results (1–30), fetch_top_n (1–10). Returns: web results plus fetched excerpts (string).",
-        "fetch_page": "parameters.url (http/https URL) and/or parameters.urls (array). Returns: fetched page text (PDFs as extracted text when enabled).",
-        "run_command": "parameters.command (shell command). Returns: STDOUT/STDERR string.",
-        "use_git": "parameters.op plus additional fields (status|log|diff|add|commit|push|pull|branch). Returns: git output string.",
-        "write_file": "parameters.path, parameters.content. Returns: success/error string.",
-        "read_file": "parameters.path. Returns: file contents string (or error).",
-        "grep": "parameters.pattern; optional path, glob_pattern, max_matches, max_files, ignore_case. Returns: path:line:text lines + summary (or error).",
-        "list_directory": "parameters.path. Returns: JSON-ish list string (or error).",
-        "download_file": "parameters.url, parameters.path. Returns: success/error string.",
-        "tail_file": "parameters.path, optional lines. Returns: tail text string.",
-        "replace_text": "parameters.path, pattern, replacement, optional replace_all. Returns: success/error string.",
-        "call_python": "parameters.code, optional globals. Returns: stdout + locals JSON string (or error).",
-    }
-    if tid in core:
-        return f"Tool: {tid} (core)\nContract: {core[tid]}"
+    if tid in CORE_TOOL_DESCRIPTIONS:
+        from agentlib.llm.tool_schemas import tool_parameters_text
+
+        return (
+            f"Tool: {tid} (core)\n"
+            f"Description: {CORE_TOOL_DESCRIPTIONS[tid]}\n"
+            f"Parameters: {tool_parameters_text(tid) or '(none)'}"
+        )
     return "Unknown tool."
 

@@ -670,9 +670,10 @@ def test_system_prompt_includes_plugin_tools_when_enabled():
     si = agent_prompts.effective_system_instruction_text_for_tools(
         None, {"search_web_fetch_top", "fetch_page", "run_applescript"}
     )
-    assert "run_applescript" in si
-    assert "Tools you can use and how to call them:" in si
+    assert "Tools:\n- " in si
     assert "run_applescript — parameters.script" in si
+    # Only enabled tools are named.
+    assert "run_command" not in si and "use_git" not in si
 
 
 def test_route_requires_websearch_runs_when_only_fetch_top_enabled(monkeypatch):

@@ -10,10 +10,10 @@ If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and th
 
 At a high level the agent runs a loop:
 
-1. Build a **system instruction** (base prompt template + optional active skill prompt + runner/tool policy text).
+1. Build a **system message** (built-in prompt for the tool-call mode + prompt-template overlay + optional active skill + environment facts). See [Prompts](#prompts).
 2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents). With the default `agent.tool_call_mode: native`, tool schemas go in the request's `tools` field; in `json` mode (and as an automatic fallback when a native reply is unusable) the request uses `format: json`.
 3. Normalize the reply — native `tool_calls` or JSON-in-content — into one **agent dict** with `action: "tool_call" | "answer" | "error"` (`agentlib/agent_json.py`).
-4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (web verification, refusal-despite-tools, deliverable read-back) that can push the model back into the loop.
+4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (refusal-despite-tools, deliverable read-back, and — only with `agent.web_verification` on — the web-verification gates) that can push the model back into the loop.
 
 The main pieces:
 
@@ -71,11 +71,28 @@ Each skill can define:
 
 Code lives in **`agentlib/skills/`**: `loader.load_skills_from_dir`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The session runs them in `AgentSession._run_with_selected_skill`.
 
+## Prompts
+
+Everything the model is told is built in `agentlib/prompts.py` (system message), `agentlib/llm/tool_schemas.py` (tool definitions and the recovery nudges) and `agentlib/tools/turn_support.py::tool_result_user_message` (tool results). The target includes ~1B local models, which shapes the rules:
+
+- **Two built-in prompts, one per transport.** `NATIVE_SYSTEM_INSTRUCTIONS` (default) and `JSON_SYSTEM_INSTRUCTIONS` share the same behaviour rules; only the JSON one explains the `{"action": ...}` protocol. Native-mode text — prompt, nudges, follow-ups — must never show the JSON tool-call shape: small models copy any format they are shown. Tests enforce this.
+- **Tools are described once.** Native mode sends schemas and the system prompt names no tools. JSON mode (and hosted backends) renders the same description + schema into a `Tools:` list. Only enabled tools appear; disabled tools are never mentioned.
+- **Tool-specific guidance goes in that tool's description**, not the base prompt, so it is present only when the tool is.
+- **Templates.** `overlay` templates resolve to `{{default_prompt}}` + their text; the placeholder is expanded per request, so one template works in both modes. `full` templates and `/set system_prompt` text are used as written (JSON mode appends the tool list).
+- **System message order:** prompt, tool list (JSON mode), overlay, active skill, `Environment:` (date, OS, working directory, model), and in JSON mode a final "Respond with JSON only" line.
+- **User turns are stored exactly as typed.** `normalize_transcript_messages` strips the `User request:` wrapper from transcripts saved by older versions.
+- **Tool results are sent once.** A native tool call gets a `tool` role message holding only the output. A tool call written as JSON text gets a user message `Result of <tool>: …` plus one line on what to do next.
+- **Harness nudges** (invalid reply, truncated JSON, …) are short, say what was wrong and what to do, and have native and JSON wordings.
+
+### Web verification (opt-in)
+
+`agent.web_verification` (default `false`) turns on the router and its gates: a pre-turn router call (`agentlib/routing.py`), a review of a tool-free first answer (`routing_followups.py`), and holding answers until a search and page fetch succeed. It costs 2–3 extra model calls per turn. With it off, no router calls are made and a tool-free first answer is final; the system prompt alone tells the model to look up changing facts. In tests, `run_main(..., route_web=…)` or `web_verification=True` turns it on.
+
 ## Tools
 
 ### Core tools
 
-- **Catalog:** `agentlib/tools/routing.py` — `CORE_TOOL_ENTRIES` (ids, labels, aliases) and `CORE_TOOL_PROMPT_DOCS` (parameter text injected into the system prompt).
+- **Catalog:** `agentlib/tools/routing.py` — `CORE_TOOL_ENTRIES` (ids, labels, aliases) and `CORE_TOOL_DESCRIPTIONS` (what each tool does; no parameter syntax). Parameters live in the schemas in `agentlib/llm/tool_schemas.py`. A new core tool needs an entry in all three.
 - **Implementation:** primarily `agentlib/tools/builtins.py` and related modules (e.g. web search helpers), dispatched through the tool execution path used from `run_agent_conversation_turn`.
 
 The model can only call tools in the **effective tool allowlist** for that turn (core tools minus user-disabled tools plus routed plugin tools).
@@ -104,7 +121,9 @@ TOOLSET = {
       "description": "...",
       "aliases": ("pytest", "run tests"),
       "handler": callable,
-      # optional: "params": {...}, "returns": "...", "prompt_doc": "..."
+      # optional: "params": {...}, "parameters_schema": {...}, "returns": "...", "prompt_doc": "..."
+      # "description" is what the model sees in native mode: say what the tool does and when
+      # to use it. "prompt_doc" (optional) replaces the generated line in JSON mode only.
     }
   ],
 }

@@ -46,14 +46,12 @@ def deliverable_skip_mandatory_web(user_query: str) -> bool:
     return True
 
 
-def deliverable_followup_block(path: str, scalar_to_str: Callable) -> str:
+def deliverable_followup_block(path: str, scalar_to_str: Callable, *, native: bool = False) -> str:
     p = scalar_to_str(path, "").strip()
+    where = "your reply" if native else "the answer string"
     return (
-        "Deliverable reminder: The user asked for a written document, not a short summary. "
-        "If you already used write_file, you must finish the task by reading that file back with read_file "
-        f'and then responding with {{"action":"answer","answer":"..."}} that includes the FULL document text '
-        f"(or clearly states the file path and pastes the full contents). Do not stop after fetch_page with only a synopsis. "
-        f'Next step: call read_file with parameters.path == "{p}".'
+        "The user asked for a written document, not a summary. "
+        f'Read the file you wrote with read_file (path "{p}"), then put the FULL document text in {where}.'
     )
 
 
@@ -67,27 +65,18 @@ def answer_missing_written_body(answer: str, file_chars: int) -> bool:
     return False
 
 
-def deliverable_first_answer_followup(user_query: str, proposed_answer: str) -> str:
-    """
-    When the user asked for a letter/document but the model answered with no tools, the generic
-    web-vs-memory self-check invites meta-rationalizations instead of the requested prose.
-    """
-    uq = (user_query or "").strip()
-    ans = (proposed_answer or "").strip()
+def deliverable_first_answer_followup(
+    user_query: str, proposed_answer: str, *, native: bool = False
+) -> str:
+    """Nudge when the user asked for a letter/document and the model answered without tools."""
+    how = (
+        "Reply in plain text with the complete writing"
+        if native
+        else 'Reply with {"action":"answer","answer":"..."} holding the complete writing'
+    )
     return (
-        "You just responded with action=answer without using any tools, but the user asked for a "
-        "written deliverable (letter, memo, email, document, etc.).\n\n"
-        "User request:\n"
-        f"{uq}\n\n"
-        "Your last answer (not acceptable as the final reply):\n"
-        f"{ans}\n\n"
-        "You must satisfy the request itself: put the **full text** they asked for in the answer "
-        "(salutation through closing/signature for a letter), as if they could send or publish it. "
-        "Do **not** reply with commentary about whether web search is needed, timeliness, or "
-        "\"timeless\" policy questions—produce the artifact.\n\n"
-        "Alternatively you may use write_file with the complete text, then read_file that path, "
-        "then action answer with the same full text.\n\n"
-        "Respond with JSON only: "
-        '{"action":"answer","answer":"..."} with the complete writing, or '
-        '{"action":"tool_call","tool":"write_file",...} as appropriate.'
+        "The user asked for a finished piece of writing (letter, memo, email, document). "
+        "Your reply must be the full text itself, ready to send or publish, from the first line "
+        "to the last, with no commentary about it. "
+        f"{how}, or save it with write_file, read it back with read_file, and then give the full text."
     )
