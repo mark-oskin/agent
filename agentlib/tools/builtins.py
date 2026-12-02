@@ -8,6 +8,7 @@ import os
 import re
 import subprocess
 import time
+import types
 from typing import Any, Optional, Union
 
 import requests
@@ -52,38 +53,165 @@ def _scalar_to_int(x, default: int) -> int:
 
 def write_file(path, content):
     path = _scalar_to_str(path, "")
-    content = _scalar_to_str(content, "")
     if not path.strip():
         return "Write error: path is empty."
-    if not content.strip():
-        return (
-            "Write error: parameters.content is required (non-empty string) with the full file body. "
-            "Do not call write_file with only a path; for a letter or document, put the entire text in content."
-        )
+    if content is None:
+        return "Write error: content is missing. Give the complete file text in content."
+    content = _scalar_to_str(content, "")
     try:
-        with open(path, "w") as f:
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
+        with open(path, "w", encoding="utf-8") as f:
             f.write(content)
-        return f"File {path} written successfully."
+        n_lines = content.count("\n") + (1 if content and not content.endswith("\n") else 0)
+        return f"File {path} written successfully ({n_lines} lines)."
     except Exception as e:
         return f"Write error: {e}"
 
 
 def list_directory(path):
-    path = _scalar_to_str(path, "")
+    """One entry per line, folders first and marked with a trailing ``/``; files show their size."""
+    path = _scalar_to_str(path, "").strip() or "."
     try:
-        entries = os.listdir(path)
-        return json.dumps(entries)
+        dirs: list[str] = []
+        files: list[str] = []
+        with os.scandir(path) as it:
+            for ent in it:
+                try:
+                    if ent.is_dir():
+                        dirs.append(ent.name + "/")
+                    else:
+                        files.append(f"{ent.name}  ({_human_size(ent.stat().st_size)})")
+                except OSError:
+                    files.append(ent.name)
     except Exception as e:
         return f"List dir error: {e}"
+    if not dirs and not files:
+        return f"{path} is an empty directory."
+    entries = sorted(dirs, key=str.lower) + sorted(files, key=str.lower)
+    shown = entries[:LIST_DIRECTORY_MAX_ENTRIES]
+    out = "\n".join(shown)
+    if len(entries) > len(shown):
+        out += f"\n[{len(entries) - len(shown)} more entries not shown]"
+    return out
 
 
-def read_file(path):
-    path = _scalar_to_str(path, "")
+LIST_DIRECTORY_MAX_ENTRIES = 500
+READ_FILE_DEFAULT_LIMIT = 1000
+READ_FILE_DEFAULT_MAX_CHARS = 100_000
+
+
+def _human_size(n: int) -> str:
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
+
+
+def _optional_int(x) -> Optional[int]:
+    if x is None or isinstance(x, bool) or (isinstance(x, str) and not x.strip()):
+        return None
     try:
-        with open(path, "r") as f:
-            return f.read()
+        return int(float(x))
+    except (TypeError, ValueError):
+        return None
+
+
+def read_file(path, offset=None, limit=None, max_chars=None):
+    """
+    Read a text file, a window of lines at a time.
+
+    ``offset`` is the first line (1-based); a negative offset counts from the end (``-20`` is
+    the last 20 lines). ``limit`` is the number of lines (default 1000). The window is also cut
+    at a line boundary to fit ``max_chars``. A file that fits is returned exactly as stored;
+    a partial read ends with a note giving the line range and the offset for the next call.
+    """
+    path = _scalar_to_str(path, "")
+    off = _optional_int(offset)
+    lim = _optional_int(limit)
+    budget = _optional_int(max_chars) or READ_FILE_DEFAULT_MAX_CHARS
+    budget = max(200, budget)
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as f:
+            text = f.read()
     except Exception as e:
         return f"Read error: {e}"
+    lines = text.splitlines(keepends=True)
+    total = len(lines)
+    if off is None and lim is None and len(text) <= budget and total <= READ_FILE_DEFAULT_LIMIT:
+        return text
+    if lim is None or lim < 1:
+        lim = READ_FILE_DEFAULT_LIMIT
+    if off is None or off == 0:
+        start = 0
+    elif off < 0:
+        start = max(0, total + off)
+    else:
+        start = off - 1
+    if start >= total:
+        return f"Read error: offset {off} is past the end of the file ({total} lines)."
+    window = lines[start : start + lim]
+    kept: list[str] = []
+    used = 0
+    for ln in window:
+        if kept and used + len(ln) > budget:
+            break
+        if not kept and len(ln) > budget:
+            ln = ln[:budget] + "…[line cut]\n"
+        kept.append(ln)
+        used += len(ln)
+    end = start + len(kept)
+    body = "".join(kept)
+    if start == 0 and end >= total:
+        return body
+    if not body.endswith("\n"):
+        body += "\n"
+    note = f"[Showing lines {start + 1}-{end} of {total}."
+    if end < total:
+        note += f" To read more, call read_file with offset={end + 1}."
+    return body + note + "]"
+
+
+def edit_file(path, old_text, new_text, replace_all=False):
+    """Replace an exact piece of text in a file (no regular expressions)."""
+    path = _scalar_to_str(path, "")
+    if old_text is None or not _scalar_to_str(old_text, ""):
+        return "Edit error: old_text is empty. Give the exact text to replace, copied from the file."
+    old = _scalar_to_str(old_text, "")
+    new = _scalar_to_str(new_text, "")
+    if isinstance(replace_all, str):
+        replace_all = replace_all.strip().lower() in ("1", "true", "yes", "on")
+    if old == new:
+        return "Edit error: old_text and new_text are the same."
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            text = f.read()
+    except Exception as e:
+        return f"Edit error: {e}"
+    count = text.count(old)
+    if count == 0:
+        hint = ""
+        stripped = old.strip()
+        if stripped and stripped in text:
+            hint = " The text exists with different spaces or line breaks around it; copy it exactly, including indentation."
+        return (
+            f"Edit error: old_text was not found in {path} (file unchanged).{hint} "
+            "Use read_file to see the current contents."
+        )
+    if count > 1 and not replace_all:
+        return (
+            f"Edit error: old_text appears {count} times in {path} (file unchanged). "
+            "Include more of the surrounding lines so it matches one place, or set replace_all to true."
+        )
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text.replace(old, new) if replace_all else text.replace(old, new, 1))
+    except Exception as e:
+        return f"Edit error: {e}"
+    n = count if replace_all else 1
+    return f"Edited {path}: replaced {n} occurrence{'s' if n != 1 else ''}."
 
 
 _GREP_SKIP_DIR_NAMES = frozenset(
@@ -146,7 +274,7 @@ def grep(pattern, path=".", glob_pattern=None, max_matches=200, max_files=8000, 
     max_files = max(1, min(_scalar_to_int(max_files, 8000), 50_000))
     ignore_case = _grep_scalar_bool(ignore_case, False)
     if not pattern.strip():
-        return "Grep error: parameters.pattern (regex) is required and must be non-empty."
+        return "Grep error: pattern is required and must be a non-empty regular expression."
     flags = re.IGNORECASE if ignore_case else 0
     try:
         cre = re.compile(pattern, flags)
@@ -253,30 +381,151 @@ def grep(pattern, path=".", glob_pattern=None, max_matches=200, max_files=8000, 
     return body + "\n" + "\n".join(footer)
 
 
+FIND_FILES_DEFAULT_MAX = 200
+
+
+def _path_glob_regex(pattern: str) -> "re.Pattern[str]":
+    """Glob for relative paths: ``*`` and ``?`` stay inside one folder, ``**/`` spans any (or none)."""
+    out: list[str] = []
+    i = 0
+    while i < len(pattern):
+        if pattern.startswith("**/", i):
+            out.append("(?:.*/)?")
+            i += 3
+        elif pattern.startswith("**", i):
+            out.append(".*")
+            i += 2
+        elif pattern[i] == "*":
+            out.append("[^/]*")
+            i += 1
+        elif pattern[i] == "?":
+            out.append("[^/]")
+            i += 1
+        else:
+            out.append(re.escape(pattern[i]))
+            i += 1
+    return re.compile("".join(out) + r"\Z", re.IGNORECASE)
+
+
+def find_files(pattern, path=".", max_results=FIND_FILES_DEFAULT_MAX):
+    """
+    Find files by name. ``pattern`` is a glob matched against the file name (``*.py``) or,
+    when it contains ``/``, against the path relative to ``path`` (``src/**/*.md``).
+    Returns one relative path per line, sorted. Skips the same folders as ``grep``.
+    """
+    pattern = _scalar_to_str(pattern, "").strip()
+    path = _scalar_to_str(path, ".").strip() or "."
+    limit = max(1, min(_scalar_to_int(max_results, FIND_FILES_DEFAULT_MAX), 5000))
+    if not pattern:
+        return "Find error: pattern is required, for example *.py or test_*."
+    root = os.path.abspath(os.path.expanduser(path))
+    if not os.path.isdir(root):
+        return f"Find error: not a directory: {root!r}"
+    by_path = "/" in pattern
+    if by_path:
+        rx = _path_glob_regex(pattern)
+    # A bare word such as "config" is taken to mean "name contains config".
+    name_pat = pattern if any(c in pattern for c in "*?[") else f"*{pattern}*"
+    found: list[str] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = [
+            d for d in dirnames if d not in _GREP_SKIP_DIR_NAMES and not str(d).endswith(".egg-info")
+        ]
+        for fn in filenames:
+            rel = os.path.relpath(os.path.join(dirpath, fn), root).replace(os.sep, "/")
+            if by_path:
+                ok = rx.match(rel) is not None
+            else:
+                ok = fnmatch.fnmatch(fn.lower(), name_pat.lower())
+            if ok:
+                found.append(rel)
+    if not found:
+        return f"No files match {pattern!r} under {root!r}."
+    found.sort(key=str.lower)
+    shown = found[:limit]
+    out = "\n".join(shown)
+    if len(found) > len(shown):
+        out += f"\n[{len(found) - len(shown)} more files not shown; use a narrower pattern or path]"
+    return out
+
+
+_TASK_STATUS_ALIASES = {
+    "done": "done",
+    "complete": "done",
+    "completed": "done",
+    "finished": "done",
+    "x": "done",
+    "in_progress": "in_progress",
+    "in progress": "in_progress",
+    "inprogress": "in_progress",
+    "doing": "in_progress",
+    "active": "in_progress",
+    "started": "in_progress",
+    "pending": "pending",
+    "todo": "pending",
+    "to do": "pending",
+    "not started": "pending",
+    "open": "pending",
+    "": "pending",
+}
+_TASK_MARKS = {"done": "[x]", "in_progress": "[>]", "pending": "[ ]"}
+
+
+def task_list(tasks) -> str:
+    """
+    Render the model's checklist. The tool keeps no state: the model sends the whole list each
+    time and the rendered list (with what to do next) comes back into the conversation.
+    """
+    if isinstance(tasks, str):
+        tasks = [ln.strip(" -*\t") for ln in tasks.splitlines() if ln.strip(" -*\t")]
+    if not isinstance(tasks, list) or not tasks:
+        return (
+            "Task list error: tasks must be a non-empty list. Each item needs the task text and "
+            "a status: pending, in_progress or done."
+        )
+    rows: list[tuple[str, str]] = []
+    for item in tasks:
+        if isinstance(item, dict):
+            text = _scalar_to_str(
+                item.get("task") or item.get("title") or item.get("content") or item.get("description"), ""
+            ).strip()
+            raw = _scalar_to_str(item.get("status"), "").strip().lower()
+            if item.get("done") is True:
+                raw = "done"
+        else:
+            text, raw = _scalar_to_str(item, "").strip(), ""
+        if not text:
+            continue
+        rows.append((text, _TASK_STATUS_ALIASES.get(raw, "pending")))
+    if not rows:
+        return "Task list error: no task had any text."
+    n_done = sum(1 for _t, st in rows if st == "done")
+    lines = [f"Task list ({n_done} of {len(rows)} done):"]
+    lines += [f"{_TASK_MARKS[st]} {text}" for text, st in rows]
+    if n_done == len(rows):
+        lines.append("All tasks are done. Give the user the final answer.")
+    else:
+        nxt = next((t for t, st in rows if st == "in_progress"), None) or next(
+            t for t, st in rows if st != "done"
+        )
+        lines.append(f"Next: {nxt}")
+    return "\n".join(lines)
+
+
 def download_file(url, path):
     url = _scalar_to_str(url, "")
     path = _scalar_to_str(path, "")
     try:
         resp = requests.get(url, timeout=20)
         resp.raise_for_status()
+        parent = os.path.dirname(os.path.abspath(path))
+        if parent and not os.path.isdir(parent):
+            os.makedirs(parent, exist_ok=True)
         with open(path, "wb") as f:
             f.write(resp.content)
         return f"File downloaded to {path}."
     except Exception as e:
         return f"Download error: {e}"
-
-
-def tail_file(path, lines=20):
-    path = _scalar_to_str(path, "")
-    lines = _scalar_to_int(lines, 20)
-    if lines < 1:
-        lines = 20
-    try:
-        with open(path, "r") as f:
-            content = f.readlines()[-lines:]
-        return "".join(content)
-    except Exception as e:
-        return f"Tail error: {e}"
 
 
 def replace_text(path, pattern, replacement, replace_all=True):
@@ -295,9 +544,8 @@ def replace_text(path, pattern, replacement, replace_all=True):
         if n_subs == 0:
             return (
                 f"No matches in {path} for the given regex (file left unchanged). "
-                "Patterns are full regular expressions (not plain text): match indentation, "
-                "newlines (\\n), and escape metacharacters like . ^ $ * + ? ( ) [ ] {{ }} | \\. "
-                "Use read_file on this path first and copy the exact substring to match."
+                "The pattern is a regular expression, so characters like . ( ) [ ] * + ? must be escaped. "
+                "To replace exact text, use edit_file instead."
             )
         with open(path, "w") as f:
             f.write(new_text)
@@ -314,16 +562,14 @@ def call_python(code, globals=None):
     if reject:
         return (
             "Exec error: not valid Python source (call_python only runs Python, not shell scripts or prose). "
-            f"{reject}. For letters, essays, or files use write_file, "
-            'or answer with {"action":"answer","answer":"..."}.'
+            f"{reject}. To give the user text or a file, use write_file or answer directly."
         )
     try:
         compiled = compile(code, "<call_python>", "exec")
     except SyntaxError as e:
         return (
             "Exec error: not valid Python source (call_python only runs Python, not shell scripts or prose). "
-            f"{e.msg} at line {e.lineno}. For letters, essays, or files use write_file, "
-            'or answer with {"action":"answer","answer":"..."}.'
+            f"{e.msg} at line {e.lineno}. To give the user text or a file, use write_file or answer directly."
         )
     except Exception as e:
         return f"Exec error: could not compile code: {e}"
@@ -339,7 +585,10 @@ def call_python(code, globals=None):
         return f"{prefix}Exec error: {e}"
     out = buf.getvalue().rstrip()
     to_dump = {
-        k: v for k, v in local_vars.items() if not (isinstance(k, str) and k.startswith("__"))
+        k: v
+        for k, v in local_vars.items()
+        if not (isinstance(k, str) and k.startswith("__"))
+        and not isinstance(v, (types.ModuleType, types.FunctionType, type))
     }
     try:
         j = json.dumps(to_dump, default=str, ensure_ascii=False, indent=2, sort_keys=True)
@@ -350,8 +599,17 @@ def call_python(code, globals=None):
     return f"STDOUT:\n{out}\n\n--- locals (JSON) ---\n{j}"
 
 
-def run_command(command, cwd: Optional[str] = None):
+RUN_COMMAND_DEFAULT_TIMEOUT_S = 60
+RUN_COMMAND_MAX_TIMEOUT_S = 600
+
+
+def run_command(command, cwd: Optional[str] = None, timeout=None):
+    """Run a shell command; the result always ends with the exit code."""
     command = _scalar_to_str(command, "")
+    if not command.strip():
+        return "Command error: command is empty."
+    t = _optional_int(timeout) or RUN_COMMAND_DEFAULT_TIMEOUT_S
+    t = max(1, min(t, RUN_COMMAND_MAX_TIMEOUT_S))
     try:
         cwd0 = None
         if isinstance(cwd, str) and cwd.strip():
@@ -361,12 +619,18 @@ def run_command(command, cwd: Optional[str] = None):
             shell=True,
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=t,
             cwd=cwd0,
         )
-        return f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}"
+    except subprocess.TimeoutExpired:
+        return (
+            f"Command error: timed out after {t} seconds and was stopped. "
+            f"For a slow command, pass a larger timeout (up to {RUN_COMMAND_MAX_TIMEOUT_S})."
+        )
     except Exception as e:
         return f"Command error: {e}"
+    status = "success" if result.returncode == 0 else "failed"
+    return f"STDOUT:\n{result.stdout}\nSTDERR:\n{result.stderr}\nExit code: {result.returncode} ({status})"
 
 
 def _settings_get_bool(settings: Any, group: str, key: str, default: bool) -> bool:
@@ -508,8 +772,7 @@ def fetch_page(url_or_params: Union[str, dict, None] = None, *, settings: Any = 
 
     if not urls:
         return (
-            "Fetch error: no URL given. "
-            "Provide parameters.url (string) or parameters.urls (non-empty array of http/https URLs)."
+            "Fetch error: no URL given. Provide url (one http/https URL) or urls (a list of them)."
         )
     if len(urls) > FETCH_PAGE_MAX_URLS_PER_CALL:
         return (
@@ -555,9 +818,9 @@ def use_git(params) -> str:
             if out:
                 lines.append(out)
             if err:
-                lines.append("STDERR:\\n" + err)
+                lines.append("STDERR:\n" + err)
             lines.append(f"(exit {r.returncode})")
-            return "\\n".join(lines)
+            return "\n".join(lines)
         except Exception as e:
             return f"use_git error: {e}"
 
@@ -569,7 +832,7 @@ def use_git(params) -> str:
     )
     if check.returncode != 0:
         return (
-            f"use_git error: not a git work tree (or git missing): {cwd0}\\n"
+            f"use_git error: not a git work tree (or git missing): {cwd0}\n"
             f"{(check.stderr or check.stdout or '').strip()}"
         )
 
@@ -583,7 +846,7 @@ def use_git(params) -> str:
         return os.path.normpath(pth)
 
     if not op:
-        return "use_git error: parameters.op is required (status, log, diff, add, commit, push, pull, branch)."
+        return "use_git error: op is required (status, log, diff, add, commit, push, pull, branch)."
     if op in ("status", "st"):
         return _git_run(["status", "-sb"])
     if op == "log":

@@ -12,7 +12,7 @@ from agentlib.coercion import scalar_to_str
 
 
 TOOL_RECOVERY_TOOLS = frozenset(
-    {"run_command", "call_python", "search_web", "search_web_fetch_top", "fetch_page"}
+    {"run_command", "call_python", "search_web", "fetch_page"}
 )
 
 
@@ -52,11 +52,37 @@ def normalize_fetch_urls(params: dict, *, scalar_to_str_fn=scalar_to_str, dedupe
     return out
 
 
+def _match_schema_param_names(tool: str, params: dict) -> dict:
+    """Rename keys that differ from a schema parameter only by case or ``-``/``_``/spaces.
+
+    Models regularly send ``Pattern`` or ``old-text``; without this the tool reports a missing
+    parameter that the model can see it supplied, and it repeats the same call.
+    """
+    from agentlib.llm.tool_schemas import tool_parameters_schema
+
+    schema = tool_parameters_schema(tool)
+    props = schema.get("properties") if isinstance(schema, dict) else None
+    if not isinstance(props, dict) or not props:
+        return params
+
+    def norm(k: object) -> str:
+        return re.sub(r"[\s_\-]+", "", str(k)).lower()
+
+    wanted = {norm(k): k for k in props}
+    out: dict = {}
+    for key, val in params.items():
+        target = key if key in props else wanted.get(norm(key), key)
+        if target in out and target != key:
+            continue  # the exact-named key wins
+        out[target] = val
+    return out
+
+
 def merge_tool_param_aliases(tool: str, params: dict, *, scalar_to_str_fn=scalar_to_str) -> dict:
     """Map alternate parameter names models use into the keys our tools expect."""
-    p = dict(params) if isinstance(params, dict) else {}
+    p = _match_schema_param_names(tool, dict(params) if isinstance(params, dict) else {})
     st = scalar_to_str_fn
-    if tool in ("search_web", "search_web_fetch_top"):
+    if tool == "search_web":
         if not st(p.get("query"), "").strip():
             for alt in ("q", "search", "keywords", "keyword", "text"):
                 t = st(p.get(alt), "").strip()
@@ -161,6 +187,38 @@ def merge_tool_param_aliases(tool: str, params: dict, *, scalar_to_str_fn=scalar
                     p["glob_pattern"] = p.get(alt)
                     p.pop(alt, None)
                     break
+    elif tool == "read_file":
+        for alt, key in (("start_line", "offset"), ("line", "offset"), ("max_lines", "limit"), ("num_lines", "limit")):
+            if p.get(key) is None and p.get(alt) is not None:
+                p[key] = p.pop(alt)
+    elif tool == "edit_file":
+        for alt, key in (
+            ("old_string", "old_text"),
+            ("old_str", "old_text"),
+            ("old", "old_text"),
+            ("search", "old_text"),
+            ("new_string", "new_text"),
+            ("new_str", "new_text"),
+            ("new", "new_text"),
+            ("replace", "new_text"),
+        ):
+            if p.get(key) is None and p.get(alt) is not None:
+                p[key] = p.pop(alt)
+    elif tool == "find_files":
+        for alt in ("glob", "glob_pattern", "name", "filename", "query"):
+            if not st(p.get("pattern"), "").strip() and st(p.get(alt), "").strip():
+                p["pattern"] = p.pop(alt)
+        for alt in ("root", "directory", "dir", "folder"):
+            if not st(p.get("path"), "").strip() and st(p.get(alt), "").strip():
+                p["path"] = p.pop(alt)
+    elif tool == "task_list":
+        for alt in ("todos", "items", "steps", "list"):
+            if p.get("tasks") is None and p.get(alt) is not None:
+                p["tasks"] = p.pop(alt)
+    elif tool == "ask_user":
+        for alt in ("prompt", "text", "message", "query"):
+            if not st(p.get("question"), "").strip() and st(p.get(alt), "").strip():
+                p["question"] = p.pop(alt)
     elif tool == "run_applescript":
         if not st(p.get("script"), "").strip():
             for alt in ("code", "applescript", "source", "text", "body"):
@@ -194,10 +252,10 @@ def ensure_tool_defaults(tool: str, params: dict, user_query: str, *, scalar_to_
     p = dict(params) if isinstance(params, dict) else {}
     st = scalar_to_str_fn
     uq = (user_query or "").strip()
-    if tool in ("search_web", "search_web_fetch_top"):
+    if tool == "search_web":
         if not st(p.get("query"), "").strip():
             p["query"] = uq if uq else "web search"
-    if tool == "grep":
+    if tool in ("grep", "find_files"):
         if not st(p.get("path"), "").strip():
             p["path"] = "."
     return p
@@ -297,7 +355,7 @@ def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
     elif tool == "read_file":
         if "path" in p:
             p["path"] = rp(p.get("path"))
-    elif tool == "grep":
+    elif tool in ("grep", "find_files"):
         if "path" in p and st(p.get("path"), "").strip():
             p["path"] = rp(p.get("path"))
     elif tool == "list_directory":
@@ -306,7 +364,7 @@ def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
     elif tool == "download_file":
         if "path" in p:
             p["path"] = rp(p.get("path"))
-    elif tool == "tail_file":
+    elif tool == "edit_file":
         if "path" in p:
             p["path"] = rp(p.get("path"))
     elif tool == "replace_text":
@@ -326,13 +384,15 @@ def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
     return p
 
 
-def run_command_with_session_cwd(deps: Any, cmd: str) -> str:
+def run_command_with_session_cwd(deps: Any, cmd: str, *, timeout: object = None) -> str:
     """Invoke ``deps.run_command`` with subprocess cwd when ``deps.session_cwd`` is set."""
+    kwargs: dict = {}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
     raw_base = getattr(deps, "session_cwd", None)
     if raw_base and str(raw_base).strip():
-        cwd = os.path.abspath(os.path.expanduser(str(raw_base).strip()))
-        return deps.run_command(cmd, cwd=cwd)
-    return deps.run_command(cmd)
+        kwargs["cwd"] = os.path.abspath(os.path.expanduser(str(raw_base).strip()))
+    return deps.run_command(cmd, **kwargs)
 
 
 def tool_params_fingerprint(
@@ -345,18 +405,17 @@ def tool_params_fingerprint(
     """Stable key for deduplicating identical tool calls."""
     if not isinstance(params, dict):
         params = {}
-    if tool in ("search_web", "search_web_fetch_top"):
+    if tool == "search_web":
         q = scalar_to_str_fn(params.get("query"), "").strip()
         qn = re.sub(r"\s+", " ", q).lower().strip(" \t.?!")
         mrx = search_web_effective_max_results(params)
         d: dict = {"query": qn, "max_results": mrx}
-        if tool == "search_web_fetch_top":
-            ftp = params.get("fetch_top_n")
-            if ftp is not None:
-                try:
-                    d["fetch_top_n"] = int(ftp)
-                except (TypeError, ValueError):
-                    d["fetch_top_n"] = scalar_to_str_fn(ftp, "")
+        ftp = params.get("fetch_top_n")
+        if ftp is not None:
+            try:
+                d["fetch_top_n"] = int(ftp)
+            except (TypeError, ValueError):
+                d["fetch_top_n"] = scalar_to_str_fn(ftp, "")
         return f"{tool}\0{json.dumps(d, sort_keys=True, ensure_ascii=False)}"
     return f"{tool}\0{json.dumps(params, sort_keys=True, ensure_ascii=False)}"
 
@@ -388,8 +447,6 @@ def web_tool_result_followup_hint(tool: str, result: str) -> str:
                 "DuckDuckGo may be rate-limiting. Rely on Wikipedia/inline results if present, "
                 "or use fetch_page on a URL from the user or a known-credible source."
             )
-    if t == "search_web_fetch_top":
-        return web_tool_result_followup_hint("search_web", r)
     return ""
 
 
@@ -439,7 +496,8 @@ def tool_result_user_message(
     max_len = max(1, int(tool_output_max))
     body = result if isinstance(result, str) else str(result)
     if len(body) > max_len:
-        body = body[:max_len] + "\n...[output truncated]"
+        cut = len(body) - max_len
+        body = body[:max_len] + f"\n...[output truncated: {cut} more characters not shown]"
     notes = [n for n in (web_tool_result_followup_hint(tool or "", body), deliverable_reminder.strip()) if n]
     text = body + ("\n\n" + "\n".join(f"[Note: {n}]" for n in notes) if notes else "")
     if bare:
@@ -468,8 +526,6 @@ def tool_result_indicates_retryable_failure(tool: str, result) -> bool:
     if tool == "fetch_page":
         return r.startswith("Fetch error:") or "Fetch error:" in r[:200]
     if tool == "search_web":
-        return "No results found" in r
-    if tool == "search_web_fetch_top":
         return "No results found" in r
     return False
 
@@ -517,7 +573,7 @@ def suggest_tool_recovery_params(
     rec_extra = (
         "For run_command, parameters.command must be the full shell command string. "
         "For call_python, parameters.code must be syntactically valid Python (string). "
-        "For search_web and search_web_fetch_top, parameters.query must be a different, non-empty search string than before "
+        "For search_web, parameters.query must be a different, non-empty search string than before "
         "(e.g. shorter, alternate keywords, add a year, or a site/product name). "
         "For fetch_page, parameters.url or parameters.urls must differ (different http(s) URL(s)) from before: "
         "e.g. official site, different path, or URLs from search results."

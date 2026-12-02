@@ -25,6 +25,8 @@ def build_test_app(monkeypatch: pytest.MonkeyPatch):
     app.settings = AgentSettings.defaults()
     # Keep tests deterministic: ignore the developer's ~/.agent.json entirely.
     monkeypatch.setattr(app, "load_prefs", lambda: None)
+    # Never ask a real Ollama for the model's context size.
+    monkeypatch.setattr(app, "detect_ollama_model_context", lambda model: (131072, 0))
     return app
 
 
@@ -150,7 +152,6 @@ def run_main(
     stub_read_file: Optional[Callable[..., str]] = None,
     stub_run_command: Optional[Callable[..., str]] = None,
     stub_list_directory: Optional[Callable[..., str]] = None,
-    stub_tail_file: Optional[Callable[..., str]] = None,
     stub_replace_text: Optional[Callable[..., str]] = None,
     stub_download_file: Optional[Callable[..., str]] = None,
     stub_call_python: Optional[Callable[..., str]] = None,
@@ -241,13 +242,11 @@ def run_main(
     if stub_write_file is not None:
         monkeypatch.setattr(tool_builtins, "write_file", lambda path, content: stub_write_file(path, content))
     if stub_read_file is not None:
-        monkeypatch.setattr(tool_builtins, "read_file", lambda path: stub_read_file(path))
+        monkeypatch.setattr(tool_builtins, "read_file", lambda path, *a, **k: stub_read_file(path))
     if stub_run_command is not None:
         monkeypatch.setattr(tool_builtins, "run_command", lambda command: stub_run_command(command))
     if stub_list_directory is not None:
         monkeypatch.setattr(tool_builtins, "list_directory", lambda path: stub_list_directory(path))
-    if stub_tail_file is not None:
-        monkeypatch.setattr(tool_builtins, "tail_file", lambda path, lines=20: stub_tail_file(path, lines=lines))
     if stub_replace_text is not None:
         monkeypatch.setattr(
             tool_builtins,

@@ -17,19 +17,21 @@ description: Built-in tool ids always available to the model; disable per sessio
 
 | ID | Role |
 |----|------|
-| `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). |
-| `search_web_fetch_top` | Same search plus **fetched excerpts** from top result pages; optional `max_results`, `fetch_top_n` (1–10). When both this and `search_web` are enabled, routing prefers `search_web` unless the user intent matches this tool’s triggers. |
+| `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). With `fetch_top_n` (1–10) the result also includes excerpts fetched from the top result pages. |
 | `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`); combined text with batch limits. |
-| `run_command` | Run a shell command (`command`). |
+| `run_command` | Run a shell command (`command`, optional `timeout` in seconds: default 60, max 600). The result ends with `Exit code: N`. |
 | `use_git` | Vetted git operations (`op`, paths, message, remote, branch, …). |
-| `write_file` | Write or overwrite a file (`path`, `content`). |
-| `read_file` | Read a file (`path`). |
+| `write_file` | Write or overwrite a file (`path`, `content`). Parent folders are created; empty content is allowed. |
+| `read_file` | Read a text file (`path`, optional `offset`, `limit`). A file that fits is returned exactly as stored. A long file comes back in parts (1000 lines by default, fewer if the model's context is small) ending with a note such as `[Showing lines 1-1000 of 2500. To read more, call read_file with offset=1001.]`. A negative `offset` counts from the end (`-20` = last 20 lines). |
+| `edit_file` | Replace an exact piece of text (`path`, `old_text`, `new_text`, optional `replace_all`). No regular expressions. Refuses, leaving the file unchanged, when `old_text` is missing or matches more than one place. The recommended way for the model to edit code. |
 | `grep` | Regex search over a file or directory (`pattern`, optional `path`, `glob_pattern`, `max_matches`, `max_files`, `ignore_case`). |
-| `list_directory` | List a directory (`path`). |
+| `find_files` | Find files by name under a folder (`pattern`, optional `path`, `max_results`). `*.py` matches file names anywhere below; a pattern with a `/` matches the relative path (`src/**/*.md`); a bare word means "name contains". Skips the same folders as `grep` (`.git`, `node_modules`, virtual environments, …). |
+| `list_directory` | List a directory (`path`): one entry per line, folders first with a trailing `/`, files with their size. |
 | `download_file` | Download a URL to a path (`url`, `path`). |
-| `tail_file` | Read the end of a file (`path`, optional `lines`). |
-| `replace_text` | Regex replace in a file (`path`, `pattern`, `replacement`, optional `replace_all`). |
+| `replace_text` | Regex replace in a file (`path`, `pattern`, `replacement`, optional `replace_all`). For pattern-based changes; ordinary edits should use `edit_file`. |
 | `call_python` | Run Python in-process (`code`, optional `globals`); output includes prints and a JSON summary of assigned locals. Does **not** define `ai` / `session` — use `session_command` for slash lines. |
+| `task_list` | A checklist for multi-step work (`tasks`: list of `{task, status}` with status `pending`, `in_progress` or `done`). The model sends the whole list each time; the rendered checklist is shown to you and returned to the model with the next step. Keeps no state. |
+| `ask_user` | Ask you a question mid-task and wait for your reply (`question`). Only offered where someone can answer: the interactive REPL and the TUI. One-shot runs, piped input and embedded sessions never offer it. `agent.max_ask_user` limits questions per request (default `0` = no limit). |
 | `session_command` | Run one REPL slash command (`command`); returns captured command output. See **[session-command.md](session-command.md)**. |
 
 ---
@@ -39,3 +41,9 @@ description: Built-in tool ids always available to the model; disable per sessio
 What the model is told about each core tool comes from two places: the description in `CORE_TOOL_DESCRIPTIONS` (`agentlib/tools/routing.py`) and the parameter schema in `agentlib/llm/tool_schemas.py`. In native tool-calling mode they are sent as the function definition; in `json` mode the same two are rendered into the tool list in the system prompt. **`/set tools describe <tool-id>`** prints both. If behavior differs from a summary here, treat those as the source of truth.
 
 **See also:** [session_command](session-command.md), [Plugin toolsets](plugin-toolsets.md), [REPL session & context](repl-session.md), [Settings (`/set`)](settings-repl.md), [README § Tools](../README.md#tools).
+
+## Result size and the context window
+
+One tool result is capped at about a quarter of the model's context window (and never above `ollama.tool_output_max` characters). `read_file` pages within that budget; other tools are cut with a note saying how much was left out.
+
+For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting it asks for the model's limit, capped at 32,768 tokens. To choose a different size set `agent.ollama_context_tokens` (for example `/set agent set ollama_context_tokens 65536`); a `num_ctx` in the Modelfile or in the primary request options is respected as is. A larger window uses more memory.

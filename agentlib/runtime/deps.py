@@ -5,6 +5,9 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import AbstractSet, Any, Callable, Dict, FrozenSet, Optional, Tuple
 
+from agentlib.tools.builtins import find_files as tool_builtins_find_files
+from agentlib.tools.builtins import task_list as tool_builtins_task_list
+
 
 @dataclass
 class ConversationTurnDeps:
@@ -41,10 +44,10 @@ class ConversationTurnDeps:
     use_git: Callable[[Any], str]
     write_file: Callable[[Any, Any], str]
     list_directory: Callable[[Any], str]
-    read_file: Callable[[Any], str]
+    read_file: Callable[..., str]
     grep: Callable[..., str]
     download_file: Callable[[Any, Any], str]
-    tail_file: Callable[[Any, Any], str]
+    edit_file: Callable[..., str]
     replace_text: Callable[..., str]
     call_python: Callable[..., str]
     plugin_tool_handlers: Dict[str, Callable[[dict], str]]
@@ -64,6 +67,15 @@ class ConversationTurnDeps:
     show_draft_enabled: Callable[[], bool] = lambda: False
     # agent.web_verification: router calls + "must verify on the web" answer gates (off by default).
     web_verification_enabled: Callable[[], bool] = lambda: False
+    # Largest tool result (characters) to hand the model, scaled to its context window.
+    tool_output_budget: Callable[[Any], int] = lambda _profile: 100000
+    find_files: Callable[..., str] = tool_builtins_find_files
+    task_list: Callable[[Any], str] = tool_builtins_task_list
+    # Set by an interactive host (REPL, TUI) that can put a question to the user mid-turn and
+    # return the reply. While it is None the ``ask_user`` tool is not offered to the model.
+    ask_user: Optional[Callable[[str], str]] = None
+    # agent.max_ask_user: questions allowed per turn; 0 = no limit.
+    max_ask_user: Callable[[], int] = lambda: 0
     execute_session_command: Callable[[str], str] = lambda _line: (
         "session_command error: not available (no AgentSession bound)"
     )

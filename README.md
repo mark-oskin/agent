@@ -211,18 +211,21 @@ These are always defined by the agent; you can **disable** ones you do not want 
 
 | ID | Role |
 |----|------|
-| `search_web` | Web search (DuckDuckGo HTML) |
-| `search_web_fetch_top` | Web search plus fetched excerpts from top result pages |
+| `search_web` | Web search (DuckDuckGo HTML); can also fetch excerpts from the top result pages |
 | `fetch_page` | Fetch a URL (HTTP GET) |
-| `run_command` | Run a shell command |
+| `run_command` | Run a shell command (reports the exit code) |
 | `use_git` | Vetted `git` operations |
-| `write_file` / `read_file` | Write or read a file |
+| `write_file` | Create or overwrite a file |
+| `read_file` | Read a file, in parts when it is long |
+| `edit_file` | Replace an exact piece of text in a file |
 | `grep` | Regex search in a file or directory (ripgrep-like, Python `re`) |
+| `find_files` | Find files by name or glob |
 | `list_directory` | List a directory |
 | `download_file` | Download a URL to a path |
-| `tail_file` | Read the end of a file |
-| `replace_text` | Search-and-replace in a file |
+| `replace_text` | Regex search-and-replace in a file |
 | `call_python` | Run Python in-process |
+| `task_list` | Checklist the model keeps for multi-step work |
+| `ask_user` | Ask you a question mid-task (interactive REPL and TUI only) |
 | `session_command` | Run one REPL slash command (e.g. `/set thinking show`, `/show models`) and return its output to the model — **[docs/session-command.md](docs/session-command.md)** |
 
 Aliases exist for natural phrasing (e.g. “web search” → `search_web`); the REPL suggests names if you mistype one. Full table and parameter lines: **[docs/core-tools.md](docs/core-tools.md)**.
@@ -265,8 +268,8 @@ A typical skill object includes:
 | Field | Purpose |
 |-------|---------|
 | `description` | Human-readable summary |
-| `triggers` | Words/phrases; used to **match** the user’s message when trigger auto-match is enabled (see below) |
-| `tools` | Subset of tool **ids** the skill allows when active |
+| `triggers` | Words/phrases; used to **match** the user’s message when trigger auto-match is enabled (see below). Matching is by substring, so prefer specific phrases (`unit test`) over common single words (`test`). |
+| `tools` (optional) | Subset of tool **ids** the skill allows when active. Omit it to keep all of the session's tools; the bundled skills do. |
 | `prompt` | Extra system-style instructions injected when the skill runs |
 | `workflow` (optional) | `max_steps`, `planner_prompt`, `step_prompt` for a **multi-step** run |
 

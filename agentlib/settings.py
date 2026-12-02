@@ -56,6 +56,9 @@ DEFAULT_SETTINGS: dict = {
         # whether a web search is required, and answers are held back until a page has been
         # fetched. Costs 2-3 extra model calls per turn.
         "web_verification": False,
+        # Most questions the model may put to the user with the ask_user tool in one turn.
+        # 0 means no limit.
+        "max_ask_user": 0,
         # Agent loop budgets (per user turn): model iterations + web-verification tool caps.
         "max_agent_steps": 30,
         "max_agent_steps_web": 15,

@@ -601,6 +601,8 @@ class AgentTuiApp(App[None]):
         self._active_lane = 0
         self._sessions: List = []
         self._embed_app = None
+        # ask_user questions waiting for the user's reply: id(session) -> (reply event, reply box).
+        self._pending_questions: Dict[int, Tuple[threading.Event, List[str]]] = {}
         # "[mcp] …" status lines that arrived before the lane logs were mounted.
         self._pending_mcp_notices: List[str] = []
 
@@ -722,6 +724,7 @@ class AgentTuiApp(App[None]):
                     **py_kw,
                 )
             self._sessions.append(sess)
+            sess.set_ask_user(lambda q, s=sess: self._ask_user_bridge(s, q))
             # Enable cross-lane tool in TUI sessions (tool policy + prompt docs).
             sess.enabled_toolsets.add("lanes")
             sess.enabled_tools.add("agent_send")
@@ -951,6 +954,9 @@ class AgentTuiApp(App[None]):
         max_label = max(1, self._SIDEBAR_MAX_CHARS - len(prefix))
         if len(label) > max_label:
             label = label[: max_label - 1] + "…"
+        if self._lane_question(lane) is not None:
+            # The lane's turn is waiting for the user to answer a question.
+            return f"[bold yellow]?[/bold yellow] {escape(label)}"
         if busy:
             return f"[bold yellow]{icon}[/bold yellow] {escape(label)}"
         return f"[dim]{icon}[/dim] {escape(label)}"
@@ -1080,6 +1086,7 @@ class AgentTuiApp(App[None]):
         parent_sess = self._sessions[parent_lane]
         new_idx = self._n
         new_sess = fork_embedded_session(parent_sess, app=self._embed_app)
+        new_sess.set_ask_user(lambda q, s=new_sess: self._ask_user_bridge(s, q))
         new_sess.python_fork_agent = lambda name, cmds=None, li=new_idx: self._fork_lane_hook(
             li, name, cmds, background=False
         )
@@ -2090,9 +2097,73 @@ class AgentTuiApp(App[None]):
 
         chat.write(Text.from_markup(f"[magenta]{t}[/magenta] {escape(text)}"))
 
+    def _lane_question(self, lane: int) -> Optional[Tuple[threading.Event, List[str]]]:
+        """The pending ``ask_user`` question for ``lane``, if its turn is waiting on the user."""
+        if 0 <= lane < len(self._sessions):
+            return self._pending_questions.get(id(self._sessions[lane]))
+        return None
+
+    def _ask_user_bridge(self, session, question: str) -> str:
+        """``ask_user`` tool for a lane (runs on that lane's worker thread).
+
+        Shows the question in the lane's chat, unlocks the prompt for that lane, and blocks
+        until the user submits a reply there. The turn stays busy meanwhile; Ctrl+C cancels it.
+        """
+        ev = threading.Event()
+        box: List[str] = []
+        key = id(session)
+
+        def show() -> None:
+            if session not in self._sessions:
+                ev.set()
+                return
+            lane = self._sessions.index(session)
+            self._pending_questions[key] = (ev, box)
+            if self._chat_stream_open.get(lane):
+                self._commit_chat_live_answer(lane)
+            self._chat_logs[lane].write(
+                Text.from_markup(
+                    f"[bold yellow]Question[/bold yellow]\n{escape(question)}\n"
+                    "[dim]Type your answer below and press Enter.[/dim]\n"
+                )
+            )
+            self._scroll_chat_to_end(lane)
+            self._refresh_sidebar_lane(lane)
+            self._sync_prompt_enabled()
+
+        def clear() -> None:
+            if self._pending_questions.get(key, (None,))[0] is ev:
+                self._pending_questions.pop(key, None)
+            self._sync_prompt_enabled()
+
+        self.call_from_thread(show)
+        try:
+            # Short waits so a cancel (KeyboardInterrupt injected into this thread) gets through.
+            while not ev.wait(0.2):
+                pass
+        finally:
+            try:
+                self.call_from_thread(clear)
+            except Exception:
+                pass
+        return box[0] if box else ""
+
+    def _answer_lane_question(self, lane: int, line: str) -> bool:
+        """Deliver ``line`` as the reply to the lane's pending question. False if none is pending."""
+        pending = self._lane_question(lane)
+        if pending is None:
+            return False
+        ev, box = pending
+        self._pending_questions.pop(id(self._sessions[lane]), None)
+        self._chat_logs[lane].write(Text.from_markup(f"[bold green]You[/bold green]\n{escape(line)}\n"))
+        box.append(line)
+        ev.set()
+        self._sync_prompt_enabled()
+        return True
+
     def _sync_prompt_enabled(self) -> None:
         pr = self.query_one("#prompt", TextArea)
-        blocked = self._active_lane in self._busy_lanes
+        blocked = self._active_lane in self._busy_lanes and self._lane_question(self._active_lane) is None
         pr.disabled = blocked
         if not blocked:
             pr.focus()
@@ -2121,6 +2192,8 @@ class AgentTuiApp(App[None]):
         _set_prompt_text(pr, "")
         lane = self._active_lane
         if not line or lane >= len(self._sessions):
+            return
+        if self._answer_lane_question(lane, line):
             return
         if self._active_lane in self._busy_lanes:
             return

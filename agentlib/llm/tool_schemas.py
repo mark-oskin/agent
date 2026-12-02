@@ -12,8 +12,8 @@ SECOND_OPINION_TOOL_ID = "second_opinion"
 NATIVE_CORE_TOOL_IDS: frozenset[str] = frozenset(
     {
         "search_web",
-        "search_web_fetch_top",
         "read_file",
+        "edit_file",
         "run_command",
         "fetch_page",
         "write_file",
@@ -22,9 +22,11 @@ NATIVE_CORE_TOOL_IDS: frozenset[str] = frozenset(
         "replace_text",
         "use_git",
         "call_python",
+        "find_files",
+        "task_list",
+        "ask_user",
         "run_applescript",
         "download_file",
-        "tail_file",
         "session_command",
     }
 )
@@ -33,8 +35,8 @@ NATIVE_CORE_TOOL_IDS: frozenset[str] = frozenset(
 NATIVE_PHASE1_TOOL_IDS: frozenset[str] = frozenset(
     {
         "search_web",
-        "search_web_fetch_top",
         "read_file",
+        "edit_file",
         "run_command",
         "fetch_page",
         "write_file",
@@ -54,30 +56,13 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "max_results": {
                 "type": "integer",
-                "description": "Number of result rows to parse (1–30).",
-                "minimum": 1,
-                "maximum": 30,
-            },
-        },
-        "required": ["query"],
-        "additionalProperties": False,
-    },
-    "search_web_fetch_top": {
-        "type": "object",
-        "properties": {
-            "query": {
-                "type": "string",
-                "description": "Web search terms (non-empty).",
-            },
-            "max_results": {
-                "type": "integer",
-                "description": "Number of result rows to parse (1–30).",
+                "description": "Number of results (1–30).",
                 "minimum": 1,
                 "maximum": 30,
             },
             "fetch_top_n": {
                 "type": "integer",
-                "description": "Number of top result pages to fetch excerpts from (1–10).",
+                "description": "Also fetch the text of this many top result pages (1–10).",
                 "minimum": 1,
                 "maximum": 10,
             },
@@ -92,8 +77,43 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "string",
                 "description": "File path to read.",
             },
+            "offset": {
+                "type": "integer",
+                "description": (
+                    "First line to read (1 is the first line). "
+                    "A negative number counts from the end: -20 reads the last 20 lines."
+                ),
+            },
+            "limit": {
+                "type": "integer",
+                "description": "Maximum number of lines to read.",
+                "minimum": 1,
+            },
         },
         "required": ["path"],
+        "additionalProperties": False,
+    },
+    "edit_file": {
+        "type": "object",
+        "properties": {
+            "path": {
+                "type": "string",
+                "description": "File path to edit.",
+            },
+            "old_text": {
+                "type": "string",
+                "description": "The exact text to replace. It must match one place in the file.",
+            },
+            "new_text": {
+                "type": "string",
+                "description": "The text to put in its place (empty to delete old_text).",
+            },
+            "replace_all": {
+                "type": "boolean",
+                "description": "Replace every occurrence instead of exactly one (default false).",
+            },
+        },
+        "required": ["path", "old_text", "new_text"],
         "additionalProperties": False,
     },
     "run_command": {
@@ -102,6 +122,12 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "command": {
                 "type": "string",
                 "description": "Shell command to run.",
+            },
+            "timeout": {
+                "type": "integer",
+                "description": "Seconds to wait before stopping the command (default 60, max 600).",
+                "minimum": 1,
+                "maximum": 600,
             },
         },
         "required": ["command"],
@@ -169,6 +195,63 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
         },
         "required": ["pattern"],
+        "additionalProperties": False,
+    },
+    "find_files": {
+        "type": "object",
+        "properties": {
+            "pattern": {
+                "type": "string",
+                "description": (
+                    "File name pattern, for example *.py, test_* or config. "
+                    "Include a folder to match the path, for example src/**/*.md."
+                ),
+            },
+            "path": {
+                "type": "string",
+                "description": "Folder to search in (default: the working directory).",
+            },
+            "max_results": {
+                "type": "integer",
+                "description": "Maximum number of files to list (default 200).",
+                "minimum": 1,
+            },
+        },
+        "required": ["pattern"],
+        "additionalProperties": False,
+    },
+    "task_list": {
+        "type": "object",
+        "properties": {
+            "tasks": {
+                "type": "array",
+                "description": "Every task in order, each with its current status.",
+                "items": {
+                    "type": "object",
+                    "properties": {
+                        "task": {"type": "string", "description": "What to do, in a few words."},
+                        "status": {
+                            "type": "string",
+                            "enum": ["pending", "in_progress", "done"],
+                            "description": "pending, in_progress or done.",
+                        },
+                    },
+                    "required": ["task", "status"],
+                },
+            },
+        },
+        "required": ["tasks"],
+        "additionalProperties": False,
+    },
+    "ask_user": {
+        "type": "object",
+        "properties": {
+            "question": {
+                "type": "string",
+                "description": "The question, written so the user can answer in a few words.",
+            },
+        },
+        "required": ["question"],
         "additionalProperties": False,
     },
     "list_directory": {
@@ -270,15 +353,6 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             "path": {"type": "string", "description": "Destination file path."},
         },
         "required": ["url", "path"],
-        "additionalProperties": False,
-    },
-    "tail_file": {
-        "type": "object",
-        "properties": {
-            "path": {"type": "string", "description": "File path."},
-            "lines": {"type": "integer", "description": "Number of lines from end (default 20)."},
-        },
-        "required": ["path"],
         "additionalProperties": False,
     },
     SECOND_OPINION_TOOL_ID: {

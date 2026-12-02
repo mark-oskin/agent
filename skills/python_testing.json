@@ -2,25 +2,16 @@
   "description": "Python testing: pytest-first workflow, fast unit tests, and repeatable repros.",
   "triggers": [
     "pytest",
-    "test",
     "unit test",
     "integration test",
+    "write tests",
+    "failing test",
     "fixtures",
     "parametrize",
-    "coverage",
-    "mock",
+    "test coverage",
     "monkeypatch"
   ],
-  "tools": [
-    "read_file",
-    "write_file",
-    "list_directory",
-    "replace_text",
-    "run_command",
-    "call_python",
-    "use_git"
-  ],
-  "prompt": "Python testing skill (active):\n\n- Prefer pytest. Write a failing test that captures the behavior first, then implement the fix.\n- Keep tests small and deterministic; avoid network and time dependencies unless explicitly requested.\n- Use tmp_path for filesystem work and monkeypatch for env/time.\n- Assert on behavior and returned values, not implementation details.\n\nCommands:\n- Run focused tests first (`python3 -m pytest -q path::test_name`) then the full suite.\n- If pytest is not installed in the environment, install it explicitly (and consider adding requirements.txt / pyproject.toml later).",
+  "prompt": "Python testing work:\n- Use pytest. For a bug, first write a test that fails because of it, then fix the code.\n- Keep tests small and repeatable: no network, no real clock. Use tmp_path for files and monkeypatch for environment and time.\n- Test what the code does, not how it does it.\n- Run the one test you are working on first (`python3 -m pytest -q path::test_name`), then the whole suite.\n- If pytest is not installed, install it and say that you did.",
   "workflow": {
     "max_steps": 8,
     "planner_prompt": "Plan a pytest-first workflow: reproduce with a failing test, minimal fix, then broaden coverage. Break work into small steps (one test file or one behavior at a time).",

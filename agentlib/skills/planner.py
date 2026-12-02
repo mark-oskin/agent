@@ -42,13 +42,14 @@ def skill_plan_steps(
     max_steps = min(max_steps, 20)
     skill_prompt = (rec.get("prompt") or "").strip() if isinstance(rec, dict) else ""
     plan_sys = (
-        "You are a workflow planner, not the main coding agent.\n"
-        "Reply with a single JSON object. No Markdown, no code fences, no action/answer format.\n"
-        "Forbidden top-level keys: action, tool, tool_call, parameters, answer, next_action.\n"
-        "Required top-level shape:\n"
+        "You plan work for an assistant that will carry out each step with tools. "
+        "You do not do the work yourself.\n"
+        "Reply with one JSON object and nothing else, in exactly this shape:\n"
         '{"questions":[],"steps":[{"title":"string","details":"string","success":"string"}]}\n'
-        f"- questions: optional; may be [].\n"
-        f"- steps: at least 1, at most {max_steps}. Each title must be non-empty.\n"
+        "- steps: the ordered steps, at least 1 and "
+        f"at most {max_steps}. title is a short name, details says what to do, "
+        "success says how to tell the step is done.\n"
+        "- questions: things you would ask the user; use [] if there are none.\n"
     )
     if skill_prompt:
         plan_sys += "\n--- Skill context ---\n" + skill_prompt + "\n"
@@ -56,9 +57,9 @@ def skill_plan_steps(
         "\n--- Planner instructions ---\n"
         + planner
         + f"\n\nContext: today's date (system clock) is {today_str}.\n"
-        "If the user is vague, list questions and still provide a best-guess step plan (do not block on clarification)."
+        "If the request is vague, list questions and still give a best-guess plan."
     )
-    user_body = f"User request:\n{user_request}"
+    user_body = user_request
     msgs: list = [
         {"role": "system", "content": plan_sys},
         {"role": "user", "content": user_body},
@@ -71,9 +72,8 @@ def skill_plan_steps(
     plan_obj = parse_workflow_plan_dict(raw)
     if plan_obj is None and (raw or "").strip():
         repair = (
-            "Your last reply was not a valid plan JSON (must include a non-empty \"steps\" array "
-            "with {title, details, success} objects). Do not use action, answer, or tool. "
-            "Output ONE json object only. Previous output:\n"
+            "Your last reply was not a valid plan. Reply with one JSON object that has a non-empty "
+            "\"steps\" array of {title, details, success} objects, and nothing else. Your last reply was:\n"
         )
         cap = 3200
         repair += (raw[:cap] + ("…" if len(raw) > cap else ""))

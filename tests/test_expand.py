@@ -468,15 +468,15 @@ def test_transcript_list_directory_error_then_answer(monkeypatch):
     assert out == "skip"
 
 
-def test_transcript_tail_file_error_then_answer(monkeypatch):
+def test_transcript_read_file_tail_error_then_answer(monkeypatch):
     out = run_main(
         monkeypatch,
         ["tail"],
         [
-            j(action="tool_call", tool="tail_file", parameters={"path": "/nope"}),
+            j(action="tool_call", tool="read_file", parameters={"path": "/nope", "offset": -20}),
             j(action="answer", answer="done"),
         ],
-        stub_tail_file=lambda path, lines=20: "Tail error: x",
+        stub_read_file=lambda path: "Read error: x",
     )
     assert out == "done"
 
@@ -656,19 +656,16 @@ def test_router_prompt_hint_when_transcript_expected():
 def test_system_prompt_omits_disabled_search_web():
     from agentlib import prompts as agent_prompts
 
-    # Only fetch-top is enabled; `search_web` must not be advertised in the tool list/docs.
-    si = agent_prompts.effective_system_instruction_text_for_tools(
-        None, {"search_web_fetch_top", "fetch_page"}
-    )
-    assert "\n1. search_web —" not in si
-    assert "search_web_fetch_top" in si
+    si = agent_prompts.effective_system_instruction_text_for_tools(None, {"fetch_page"})
+    assert "search_web" not in si
+    assert "- fetch_page: " in si
 
 
 def test_system_prompt_includes_plugin_tools_when_enabled():
     from agentlib import prompts as agent_prompts
 
     si = agent_prompts.effective_system_instruction_text_for_tools(
-        None, {"search_web_fetch_top", "fetch_page", "run_applescript"}
+        None, {"search_web", "fetch_page", "run_applescript"}
     )
     assert "Tools:\n- " in si
     assert "run_applescript — parameters.script" in si
@@ -676,7 +673,7 @@ def test_system_prompt_includes_plugin_tools_when_enabled():
     assert "run_command" not in si and "use_git" not in si
 
 
-def test_route_requires_websearch_runs_when_only_fetch_top_enabled(monkeypatch):
+def test_route_requires_websearch_runs_when_search_enabled(monkeypatch):
     from agentlib import routing
 
     called = []
@@ -689,7 +686,7 @@ def test_route_requires_websearch_runs_when_only_fetch_top_enabled(monkeypatch):
         "today's headline?",
         "2099-01-02",
         primary_profile=None,
-        enabled_tools={"search_web_fetch_top", "fetch_page"},
+        enabled_tools={"search_web", "fetch_page"},
         transcript_messages=None,
         coerce_enabled_tools=lambda x: set(x or set()),
         call_ollama_chat=cap,
@@ -698,7 +695,7 @@ def test_route_requires_websearch_runs_when_only_fetch_top_enabled(monkeypatch):
         router_transcript_max_messages=80,
     )
     assert q == "verify q"
-    assert called and "search_web_fetch_top" in called[0]
+    assert called and "search_web" in called[0]
 
 
 def test_route_requires_websearch_passes_transcript_to_llm(monkeypatch):
@@ -966,12 +963,15 @@ def test_debug_search_web_defaults_off_and_group_set():
     assert callable(_debug_search_web_log(settings))
 
 
-def test_write_file_rejects_empty_content():
+def test_write_file_missing_content_and_new_folders(tmp_path):
     from agentlib.tools import builtins as tool_builtins
 
-    out = tool_builtins.write_file("/tmp/will-not-be-used-empty-letter.txt", "")
-    assert out.startswith("Write error:")
-    assert "content" in out.lower()
+    out = tool_builtins.write_file(str(tmp_path / "x.txt"), None)
+    assert out.startswith("Write error:") and "content" in out.lower()
+    # An empty file is a legitimate thing to create, and parent folders are made as needed.
+    target = tmp_path / "a" / "b" / "__init__.py"
+    assert "written successfully" in tool_builtins.write_file(str(target), "")
+    assert target.read_text() == ""
 
 
 def test_extract_json_object_from_text_none_on_plain():

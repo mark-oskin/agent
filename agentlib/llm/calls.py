@@ -84,6 +84,7 @@ def _build_ollama_agent_chat_payload(
     request_options: Optional[dict],
     native_tools: list[dict],
     use_native_tools: bool,
+    num_ctx: Optional[int] = None,
 ) -> dict:
     payload: dict = {
         "model": model,
@@ -96,7 +97,25 @@ def _build_ollama_agent_chat_payload(
     else:
         payload["format"] = "json"
     merge_ollama_options_payload(payload, request_options or {})
+    _apply_default_num_ctx(payload, num_ctx)
     return payload
+
+
+def _apply_default_num_ctx(payload: dict, num_ctx: Optional[int]) -> None:
+    """Send ``options.num_ctx`` so the context window is the one the agent budgets for.
+
+    Without it Ollama uses its own default and silently drops the oldest messages (including
+    the system prompt) when the conversation outgrows it. A ``num_ctx`` the user set in
+    request options wins. Every call for a model must send the same value, or Ollama reloads
+    the model between calls.
+    """
+    if not num_ctx or int(num_ctx) <= 0:
+        return
+    opts = payload.get("options")
+    if not isinstance(opts, dict):
+        opts = {}
+        payload["options"] = opts
+    opts.setdefault("num_ctx", int(num_ctx))
 
 def _emit_full_llm_prompts_if_verbose(messages: list, *, verbose: int, backend: str, model: str, format_json: bool) -> None:
     """
@@ -141,6 +160,7 @@ def call_ollama_plaintext(
     model: str,
     think_value: object,
     merge_stream_message_chunks: Callable[..., Tuple[dict, Optional[dict], bool]],
+    num_ctx: Optional[int] = None,
 ) -> str:
     """Ollama /api/chat without JSON format — for second-opinion reviewer text."""
     base = (base_url or "").rstrip("/")
@@ -151,6 +171,7 @@ def call_ollama_plaintext(
         "stream": True,
         "think": think_value,
     }
+    _apply_default_num_ctx(payload, num_ctx)
 
     def run_chat(streaming: bool) -> Tuple[str, Optional[dict]]:
         body = {**payload, "stream": streaming}
@@ -218,6 +239,7 @@ def call_llm_json_content(
     merge_stream_message_chunks: Callable[..., Tuple[dict, Optional[dict], bool]],
     ollama_usage_from_chat_response: Callable[[dict], Optional[dict]],
     set_last_ollama_usage: Callable[[Optional[dict]], None],
+    num_ctx: Optional[int] = None,
 ) -> str:
     """
     One-shot model call: return assistant *content* as stored by the model.
@@ -276,6 +298,7 @@ def call_llm_json_content(
         "think": False,
     }
     merge_ollama_options_payload(payload, getattr(prof, "request_options", None) or {})
+    _apply_default_num_ctx(payload, num_ctx)
     _emit_full_llm_prompts_if_verbose(messages, verbose=verbose, backend="ollama", model=ollama_model, format_json=True)
     try:
 
@@ -392,6 +415,7 @@ def call_ollama_chat(
     ollama_tool_call_mode: str = DEFAULT_TOOL_CALL_MODE,
     for_agent_turn: bool = True,
     include_second_opinion: bool = False,
+    num_ctx: Optional[int] = None,
 ) -> str:
     """
     Agent chat: local Ollama JSON /api/chat, or hosted OpenAI-compatible chat.completions.
@@ -431,6 +455,7 @@ def call_ollama_chat(
             request_options=dict(getattr(prof, "request_options", None) or {}),
             native_tools=native_tools,
             use_native_tools=native,
+            num_ctx=num_ctx,
         )
 
     payload = _payload(native=use_native)

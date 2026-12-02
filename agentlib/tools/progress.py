@@ -18,12 +18,8 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
     if t == "search_web":
         banner = search_backend_banner.strip()
         banner_bit = f"{banner} " if banner else ""
-        return f"Tool: search_web {banner_bit}query={_clip(p.get('query'))!r}"
-    if t == "search_web_fetch_top":
-        banner = search_backend_banner.strip()
-        banner_bit = f"{banner} " if banner else ""
-        n = p.get("fetch_top_n") if p.get("fetch_top_n") is not None else 10
-        return f"Tool: search_web_fetch_top {banner_bit}query={_clip(p.get('query'))!r} fetch_top_n={_clip(n)!r}"
+        top = f" fetch_top_n={_clip(p.get('fetch_top_n'))!r}" if p.get("fetch_top_n") is not None else ""
+        return f"Tool: search_web {banner_bit}query={_clip(p.get('query'))!r}{top}"
     if t == "fetch_page":
         ulist = p.get("urls")
         if isinstance(ulist, list) and ulist:
@@ -39,8 +35,14 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
         )
     if t == "list_directory":
         return f"Tool: list_directory path={_clip(p.get('path'))!r}"
-    if t == "tail_file":
-        return f"Tool: tail_file path={_clip(p.get('path'))!r} lines={_clip(p.get('lines', 20))}"
+    if t == "find_files":
+        return f"Tool: find_files pattern={_clip(p.get('pattern'))!r}"
+    if t == "task_list":
+        return "Tool: task_list"
+    if t == "ask_user":
+        return "Waiting for your answer"
+    if t == "edit_file":
+        return f"Tool: edit_file path={_clip(p.get('path'))!r}"
     if t == "run_command":
         return f"Tool: run_command command={_clip(p.get('command'))!r}"
     if t == "write_file":

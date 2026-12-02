@@ -325,8 +325,11 @@ class AgentSession:
     def _session_write_file(self, path: object, content: object) -> str:
         return tool_builtins.write_file(self._resolve_session_path(path), content)
 
-    def _session_read_file(self, path: object) -> str:
-        return tool_builtins.read_file(self._resolve_session_path(path))
+    def _session_read_file(self, path: object, *args, **kwargs) -> str:
+        return tool_builtins.read_file(self._resolve_session_path(path), *args, **kwargs)
+
+    def _session_edit_file(self, path: object, *args, **kwargs) -> str:
+        return tool_builtins.edit_file(self._resolve_session_path(path), *args, **kwargs)
 
     def _session_grep(
         self,
@@ -353,9 +356,6 @@ class AgentSession:
 
     def _session_download_file(self, url: object, path: object) -> str:
         return tool_builtins.download_file(url, self._resolve_session_path(path))
-
-    def _session_tail_file(self, path: object, lines: object = 20) -> str:
-        return tool_builtins.tail_file(self._resolve_session_path(path), lines)
 
     def _session_replace_text(self, path: object, pattern: object, replacement: object, replace_all: object = True) -> str:
         return tool_builtins.replace_text(
@@ -396,6 +396,14 @@ class AgentSession:
             execute_line=self._execute_slash_command_line_for_tool,
         )
 
+    def set_ask_user(self, ask: Optional[Callable[[str], str]]) -> None:
+        """Let the model ask the user a question mid-turn (the ``ask_user`` tool).
+
+        ``ask(question)`` must show the question, block until the user replies, and return the
+        reply. Interactive hosts (REPL, TUI) set it; while it is None the tool is not offered.
+        """
+        self._conversation_turn_deps = replace(self._conversation_turn_deps, ask_user=ask)
+
     def _rebind_session_fs_tools(self) -> None:
         """Rebuild ConversationTurnDeps tool bindings so filesystem tools honor session cwd."""
         self._conversation_turn_deps = replace(
@@ -406,7 +414,7 @@ class AgentSession:
             grep=self._session_grep,
             list_directory=self._session_list_directory,
             download_file=self._session_download_file,
-            tail_file=self._session_tail_file,
+            edit_file=self._session_edit_file,
             replace_text=self._session_replace_text,
         )
 

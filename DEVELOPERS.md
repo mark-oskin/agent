@@ -65,8 +65,8 @@ Skills are JSON files under `skills/` (or prefs `agent.skills_dir` / legacy top-
 Each skill can define:
 
 - `triggers`: phrases for matching a user request
-- `tools`: tool allowlist when the skill is active
-- `prompt`: extra instructions injected into the system prompt
+- `tools`: optional tool allowlist when the skill is active (omit to keep the session's tools; the bundled skills omit it so they cannot go stale when tools change)
+- `prompt`: extra instructions appended to the system message. Keep it short and concrete: plain bullets, one instruction each, no banner line (the loader adds `--- Active skill ---`)
 - `workflow`: optional multi-step plan execution (`max_steps`, planner prompt, step prompt)
 
 Code lives in **`agentlib/skills/`**: `loader.load_skills_from_dir`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The session runs them in `AgentSession._run_with_selected_skill`.
@@ -83,6 +83,16 @@ Everything the model is told is built in `agentlib/prompts.py` (system message),
 - **User turns are stored exactly as typed.** `normalize_transcript_messages` strips the `User request:` wrapper from transcripts saved by older versions.
 - **Tool results are sent once.** A native tool call gets a `tool` role message holding only the output. A tool call written as JSON text gets a user message `Result of <tool>: …` plus one line on what to do next.
 - **Harness nudges** (invalid reply, truncated JSON, …) are short, say what was wrong and what to do, and have native and JSON wordings.
+
+### Context window and tool output
+
+`AgentApp.context_window(profile)` is the one answer to "how big is the model's window": explicit settings first, then for local Ollama the Modelfile's `num_ctx`, then the model's own limit from `/api/show` capped at `AUTO_CONTEXT_TOKENS_CAP` (32,768). Its second value is the `num_ctx` sent on every Ollama call for that model — all three call paths send the same value, because a different `num_ctx` makes Ollama reload the model. Compaction and `tool_output_budget` (about a quarter of the window, in characters) both derive from it; `read_file` pages inside that budget. Tests stub `detect_ollama_model_context` so no test talks to a real Ollama.
+
+### Tools that need a host: `ask_user`
+
+`ask_user` blocks the turn until the user replies, so it needs a host that can ask. A host calls `session.set_ask_user(fn)` with `fn(question) -> reply`; while no hook is set the turn loop removes the tool from the enabled set, so the model is never offered it (one-shot CLI, piped stdin, plain embedding). The stdin REPL sets it when stdin is a terminal. The TUI sets it per lane: the worker thread posts the question to the lane's chat, the prompt is unlocked for that lane even though it is busy, and the next submitted line is delivered as the reply (`AgentTuiApp._ask_user_bridge`). `agent.max_ask_user` caps questions per turn (0 = unlimited).
+
+`task_list` is stateless: it validates and renders the list the model sends and returns it with the next step, so the checklist lives in the transcript.
 
 ### Web verification (opt-in)
 

@@ -7,27 +7,12 @@
     "postgresql",
     "mysql",
     "sqlite",
-    "schema",
-    "migration",
-    "query",
-    "select",
-    "join",
-    "index",
-    "transaction"
+    "db schema",
+    "db migration",
+    "sql query",
+    "foreign key"
   ],
-  "tools": [
-    "read_file",
-    "write_file",
-    "list_directory",
-    "replace_text",
-    "run_command",
-    "search_web",
-    "fetch_page",
-    "tail_file",
-    "use_git",
-    "call_python"
-  ],
-  "prompt": "SQL / databases skill (active):\n\n- Default to non-destructive work: read schema, run SELECT/EXPLAIN when appropriate, and prefer migrations or explicit scripts for DDL.\n- Before DELETE/UPDATE/DROP/TRUNCATE: confirm scope (WHERE), backups, and whether the user runs against prod; refuse or use dry-run when risk is high.\n- Name constraints (PK, FK, UNIQUE, CHECK) explicitly; call out N+1 patterns, missing indexes for common filters, and transaction boundaries.\n- If the user has no live DB, generate migration SQL or fixture-friendly SQLite examples and state assumptions (engine version, case sensitivity, UUID vs serial).\n- Never embed real credentials in files or commands; use env vars and placeholders. Prefer parameterized queries in generated app code, not string concatenation.\n- Dialect matters: call out differences (Postgres vs MySQL vs SQLite) when a feature is not portable.",
+  "prompt": "Database work:\n- Read first: look at the schema and existing migrations before changing anything.\n- Before any DELETE, UPDATE, DROP or TRUNCATE, confirm which rows are affected, that a backup exists, and whether this is production. If in doubt, show the SQL and do not run it.\n- Make schema changes as migrations, not ad hoc statements.\n- Say which database engine you assume; point out syntax that is not portable.\n- In application code use parameterised queries, never string concatenation.\n- Never put real credentials in files or commands.",
   "workflow": {
     "max_steps": 8,
     "planner_prompt": "Clarify database engine, environment (local/dev/prod), and whether the task is read-only, schema change, or data fix. Propose steps that separate discovery (read files, list migrations) from change (one migration or one script) and verification. If destructive ops might be required, make an explicit 'confirm/backup' sub-step first in the plan.",

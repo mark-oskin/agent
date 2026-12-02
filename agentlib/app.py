@@ -48,6 +48,7 @@ from agentlib.deliverables import (
 from agentlib.llm import streaming, usage as llm_usage
 from agentlib.llm.token_estimate import CharsPerTokenEstimator
 from agentlib.llm.discovery import fetch_ollama_local_model_names as fetch_ollama_local_model_names_impl
+from agentlib.llm.discovery import fetch_ollama_model_show, ollama_context_info_from_show
 from agentlib.llm.calls import (
     call_hosted_agent_chat,
     call_hosted_chat_plain,
@@ -176,6 +177,71 @@ class AgentApp:
 
     def ollama_model(self) -> str:
         return self.settings_get_str(("ollama", "model"), "qwen3.6:latest")
+
+    # --- context window ---
+
+    #: Largest window the agent asks Ollama for when nothing is configured. Models often
+    #: support far more, but memory use grows with the window.
+    AUTO_CONTEXT_TOKENS_CAP = 32768
+    #: Window assumed (and requested) when the model's limit cannot be read.
+    FALLBACK_CONTEXT_TOKENS = 8192
+
+    def detect_ollama_model_context(self, model: str) -> tuple[int, int]:
+        """``(model_max_context, modelfile_num_ctx)`` from Ollama ``/api/show``; 0 = unknown.
+
+        Cached per host+model, including failures, so a turn never waits on it twice.
+        """
+        cache = self.__dict__.setdefault("_ollama_context_cache", {})
+        key = (self.ollama_base_url(), (model or "").strip())
+        if key not in cache:
+            try:
+                show = fetch_ollama_model_show(key[0], key[1], http_post=requests.post, timeout=5)
+                cache[key] = ollama_context_info_from_show(show)
+            except Exception:
+                cache[key] = (0, 0)
+        return cache[key]
+
+    def context_window(self, profile=None, *, ollama_model: Optional[str] = None) -> tuple[int, Optional[int]]:
+        """``(context_tokens, num_ctx_to_send)`` for a backend/model.
+
+        ``context_tokens`` drives compaction and the tool-output budget. ``num_ctx_to_send`` is
+        what local Ollama calls put in ``options.num_ctx`` so the real window matches it
+        (None when the user or the Modelfile already fixes it, and for hosted backends).
+
+        Order: ``agent.context_tokens``; hosted → ``agent.hosted_context_tokens``; then for
+        Ollama: ``num_ctx`` in the profile's request options, ``agent.ollama_context_tokens``,
+        the Modelfile's ``num_ctx``, and finally the model's own limit capped at
+        :attr:`AUTO_CONTEXT_TOKENS_CAP`.
+        """
+        explicit = self.settings_get_int(("agent", "context_tokens"), 0)
+        if profile is not None and getattr(profile, "backend", "") == "hosted":
+            return (explicit if explicit > 0 else self.settings_get_int(("agent", "hosted_context_tokens"), 131072)), None
+        ro = getattr(profile, "request_options", None) or {}
+        try:
+            ro_ctx = int(ro.get("num_ctx") or 0)
+        except (TypeError, ValueError, AttributeError):
+            ro_ctx = 0
+        if ro_ctx > 0:
+            return ro_ctx, None
+        if explicit > 0:
+            return explicit, explicit
+        configured = self.settings_get_int(("agent", "ollama_context_tokens"), 0)
+        if configured > 0:
+            return configured, configured
+        model = (ollama_model or "").strip() or effective_ollama_model_from_profile(profile, self.ollama_model())
+        model_max, modelfile = self.detect_ollama_model_context(model)
+        if modelfile > 0:
+            return modelfile, None
+        if model_max > 0:
+            n = min(model_max, self.AUTO_CONTEXT_TOKENS_CAP)
+            return n, n
+        return self.FALLBACK_CONTEXT_TOKENS, self.FALLBACK_CONTEXT_TOKENS
+
+    def tool_output_budget(self, profile=None) -> int:
+        """Most characters of one tool result to give the model: about a quarter of its window."""
+        tokens, _ = self.context_window(profile)
+        cap = max(1000, self.settings_get_int(("ollama", "tool_output_max"), 100000))
+        return max(2000, min(cap, int(tokens)))
 
     def repl_completion_ollama_models(self) -> tuple[str, ...]:
         """Local Ollama model tags probed once at startup for REPL tab completion."""
@@ -559,6 +625,7 @@ class AgentApp:
             ollama_tool_call_mode=self.ollama_tool_call_mode(),
             for_agent_turn=for_agent_turn,
             include_second_opinion=include_second_opinion,
+            num_ctx=self.context_window(prof)[1],
         )
 
     def call_ollama_plaintext(self, messages: list, model: str) -> str:
@@ -568,6 +635,7 @@ class AgentApp:
             model=model,
             think_value=self.ollama_request_think_value(),
             merge_stream_message_chunks=self.merge_stream_message_chunks,
+            num_ctx=self.context_window(None, ollama_model=model)[1],
         )
 
     def call_hosted_chat_plain(self, messages: list, profile: LlmProfile) -> str:
@@ -598,6 +666,7 @@ class AgentApp:
             merge_stream_message_chunks=self.merge_stream_message_chunks,
             ollama_usage_from_chat_response=streaming.ollama_usage_from_chat_response,
             set_last_ollama_usage=self._set_last_ollama_usage,
+            num_ctx=self.context_window(prof, ollama_model=self.ollama_model())[1],
         )
 
     # --- tool/router helpers (overridable in tests) ---
@@ -764,6 +833,11 @@ class AgentApp:
             return self._cached_turn_deps
 
         def _maybe_compact(messages: list, *, user_query: str, primary_profile, verbose: int, context_cfg=None) -> list:
+            cfg = dict(context_cfg) if isinstance(context_cfg, dict) else {}
+            if int(cfg.get("tokens", 0) or 0) <= 0:
+                # Compact against the window the model really has, not an assumed one.
+                cfg["tokens"] = self.context_window(primary_profile)[0]
+            context_cfg = cfg
             return maybe_compact_context_window(
                 messages,
                 user_query=user_query,
@@ -841,7 +915,7 @@ class AgentApp:
             read_file=tool_builtins.read_file,
             grep=tool_builtins.grep,
             download_file=tool_builtins.download_file,
-            tail_file=tool_builtins.tail_file,
+            edit_file=tool_builtins.edit_file,
             replace_text=tool_builtins.replace_text,
             call_python=tool_builtins.call_python,
             plugin_tool_handlers=self.registry.plugin_tool_handlers,
@@ -880,14 +954,16 @@ class AgentApp:
                 tool, params, settings=self.settings
             ),
             is_tool_result_weak_for_dedup=turn_support.is_tool_result_weak_for_dedup,
-            tool_result_user_message=lambda tool, params, result, deliverable_reminder="", **kwargs: turn_support.tool_result_user_message(
+            tool_result_user_message=lambda tool, params, result, deliverable_reminder="", tool_output_max=None, **kwargs: turn_support.tool_result_user_message(
                 tool,
                 params,
                 result,
                 deliverable_reminder=deliverable_reminder,
-                tool_output_max=self.settings_get_int(("ollama", "tool_output_max"), 100000),
+                tool_output_max=tool_output_max or self.tool_output_budget(None),
                 **kwargs,
             ),
+            tool_output_budget=self.tool_output_budget,
+            max_ask_user=lambda: max(0, self.settings_get_int(("agent", "max_ask_user"), 0)),
             call_mcp_tool=lambda tid, p: self.call_mcp_tool(tid, p),
             ollama_tool_call_mode=self.ollama_tool_call_mode,
             show_draft_enabled=lambda: self.settings_get_bool(("agent", "show_draft"), False),
@@ -949,6 +1025,10 @@ class AgentApp:
             "Web verification (prefs group agent):\n"
             "  web_verification (false)       Ask a router model call whether each request needs the web and\n"
             "                                 hold answers until a page is fetched. 2-3 extra model calls per turn.\n"
+            "\n"
+            "Questions to you (prefs group agent):\n"
+            "  max_ask_user (0)               Most questions the model may ask you per request in the REPL/TUI\n"
+            "                                 (ask_user tool). 0 = no limit. One-shot runs never ask.\n"
             "\n"
             "Agent loop budgets (prefs group agent; defaults in parentheses):\n"
             "  max_agent_steps (30)           Max model iterations when web verification is off.\n"
@@ -1051,6 +1131,15 @@ class AgentApp:
                 self.repl_commit_readline_history(text)
             return text
         return input(prompt)
+
+    def repl_ask_user(self, question: str) -> str:
+        """Stdin REPL implementation of the ``ask_user`` tool: print the question, read one line."""
+        sys.stdout.write(f"\n[?] {question.strip()}\n")
+        sys.stdout.flush()
+        try:
+            return input("your answer> ")
+        except EOFError:
+            return ""
 
     def repl_read_line_in_block(self, prompt: str, physical_line_index: int) -> str:
         """Stdin REPL multiline reader: first physical line uses ``input()`` so readline (↑/↓) works; later lines raw."""
@@ -1397,6 +1486,9 @@ class AgentApp:
             session_prompt_template=session_prompt_template,
         )
         session.seed_mcp_tools_if_connected()
+        if sys.stdin.isatty():
+            # A person is at the keyboard: let the model ask them questions mid-turn.
+            session.set_ask_user(self.repl_ask_user)
 
         run_interactive_repl_loop(
             session,

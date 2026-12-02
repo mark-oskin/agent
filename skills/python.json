@@ -3,31 +3,13 @@
   "triggers": [
     "python",
     "py",
-    "script",
-    "program",
-    "module",
-    "function",
-    "class",
-    "refactor",
-    "cli",
+    "pip install",
     "argparse",
-    "typing",
-    "dataclass"
+    "dataclass",
+    "python script",
+    "python program"
   ],
-  "tools": [
-    "search_web",
-    "fetch_page",
-    "read_file",
-    "write_file",
-    "list_directory",
-    "download_file",
-    "tail_file",
-    "replace_text",
-    "call_python",
-    "run_command",
-    "use_git"
-  ],
-  "prompt": "Python programming skill (active):\n\n- Deliverable rule: if the user asks for a *program* or *script*, your job is to produce **Python source code** (usually a .py file) that does it. Do not satisfy that kind of request by only writing a prose answer.\n- Default workflow: clarify inputs/outputs → (if needed) do quick web lookup for specs → write minimal implementation → run it → iterate.\n- Prefer small pure functions and explicit data models (dataclasses / TypedDict) over deeply nested logic.\n- Use type hints and keep APIs stable.\n\nWeb use:\n- If the task involves a niche protocol/format (e.g. QBSK31 / PSK31 details, framing, sample rates, symbol timing), prefer search_web + fetch_page to confirm the spec before coding.\n\nExecution:\n- For tiny calculations, use call_python.\n- For real programs, write files then run with run_command (prefer `python3 -m ...` or `python3 path/to/script.py`).\n- Keep commands deterministic; avoid interactive prompts unless user asked.\n\nQuality bar:\n- Handle errors explicitly (raise ValueError / return non-zero exit codes in CLIs).\n- Add a minimal test plan when appropriate.",
+  "prompt": "Python work:\n- When the user asks for a program or script, deliver a real .py file, not a description of one.\n- Write a small working version, run it, then improve it.\n- Use call_python for quick calculations. For a real program, write the file and run it with run_command (`python3 path/to/script.py`).\n- Prefer small functions with type hints. Report errors clearly: raise exceptions, and exit non-zero from command-line tools.\n- For an unfamiliar format or protocol, look up the specification before writing code.\n- Do not write programs that wait for keyboard input unless the user asked for that.",
   "workflow": {
     "max_steps": 8,
     "planner_prompt": "Clarify the user's goal, then build a short step plan. If they asked for a *program* or *script* (automation, CLI, analyzer, generator, etc.), the first steps must create or update actual Python source file(s) that implement the automation. Only write secondary artifacts (e.g. requirements.txt) after the program exists or in a step that runs the program to produce them. Each step should end in something testable or runnable. Do not plan a step that is only a prose answer: each step is executed by the main agent with tools.",

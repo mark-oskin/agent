@@ -94,22 +94,19 @@ def ml_select_skill_id(
         return None, "Request is empty."
     skill_listing = format_skills_for_selector(skills_map)
     selector_sys = (
-        "You are a skill selector for a coding assistant.\n"
-        "Given the user request and the available skills, pick the single best skill id.\n"
-        "Respond with JSON only. No Markdown, no code fences.\n"
-        'Output schema: {"skill_id":"<id or empty>","rationale":"short"}\n'
-        "- Use exactly those two keys. Do not use action, tool, or answer.\n"
-        "- Choose exactly one skill_id from the list.\n"
-        "- If none are suitable, set skill_id to empty string.\n"
+        "Pick the skill that best fits the user's request.\n"
+        "Reply with one JSON object and nothing else, in exactly this shape:\n"
+        '{"skill_id":"<an id from the list, or empty>","rationale":"one short sentence"}\n'
+        "- skill_id must be one of the listed ids.\n"
+        "- If no skill fits, set skill_id to an empty string.\n"
     )
     msgs = [
         {"role": "system", "content": selector_sys},
         {
             "role": "user",
             "content": (
-                f"User request:\n{req}\n\n"
                 f"Available skills:\n{skill_listing}\n\n"
-                "Pick the best skill_id."
+                f"The user's request:\n{req}"
             ),
         },
     ]

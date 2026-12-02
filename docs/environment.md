@@ -82,6 +82,8 @@ Automatic transcript compaction honors:
 - The **`context_manager`** object in prefs (`enabled`, `tokens`, `trigger_frac`, `target_frac`, `keep_tail_messages`, …), adjustable with **`/set context …`**.
 - The boolean **`agent.disable_context_manager`** in settings (`DEFAULT_SETTINGS` in `agentlib/settings.py`); when true, compaction is skipped (`agentlib/context/compaction.py`).
 
+Unless `tokens` is set, the window is detected per model: see [Result size and the context window](core-tools.md#result-size-and-the-context-window).
+
 There is **no** `/help environment` command. Inspect current values with **`/set context show`** and **`/set agent show`** (look for `disable_context_manager` and related keys).
 
 ---

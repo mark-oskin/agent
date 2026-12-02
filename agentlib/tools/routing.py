@@ -15,11 +15,11 @@ from .plugins import (
 )
 
 
-_WEB_SEARCH_TOOLS_PRIORITY: tuple[str, ...] = ("search_web", "search_web_fetch_top")
+_WEB_SEARCH_TOOLS_PRIORITY: tuple[str, ...] = ("search_web",)
 
 
 def preferred_web_search_tool(enabled_tools: Optional[AbstractSet[str]]) -> Optional[str]:
-    """Prefer ``search_web`` when enabled; otherwise ``search_web_fetch_top`` if enabled."""
+    """The web search tool to suggest, when one is enabled."""
     et = set(enabled_tools or ())
     for name in _WEB_SEARCH_TOOLS_PRIORITY:
         if name in et:
@@ -28,11 +28,10 @@ def preferred_web_search_tool(enabled_tools: Optional[AbstractSet[str]]) -> Opti
 
 
 CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
-    ("search_web", "Web search", ("web", "search", "web search", "internet search")),
     (
-        "search_web_fetch_top",
-        "Web search + fetch top results",
-        ("search+fetch", "search fetch", "web verify", "web verify search"),
+        "search_web",
+        "Web search (optionally fetching the top result pages)",
+        ("web", "search", "web search", "internet search", "search+fetch"),
     ),
     ("fetch_page", "Fetch a web page", ("fetch", "download page", "get url")),
     ("run_command", "Run a shell command", ("shell", "bash", "run", "exec")),
@@ -42,25 +41,28 @@ CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
         "Write or overwrite a file",
         ("write", "save file", "create file", "file write"),
     ),
-    ("read_file", "Read a file", ("read", "cat", "open file", "slurp")),
+    ("read_file", "Read a file", ("read", "cat", "open file", "slurp", "tail", "log tail")),
+    ("edit_file", "Replace exact text in a file", ("edit", "str replace", "patch file")),
     (
         "grep",
         "Search files with a regex (ripgrep-like, Python re)",
         ("rg", "ripgrep", "code search", "search in repo", "find in files"),
     ),
+    ("find_files", "Find files by name", ("find", "glob", "locate file", "find file")),
     (
         "list_directory",
         "List directory contents",
         ("ls", "dir", "list dir", "folder", "directory"),
     ),
     ("download_file", "Download a file from URL", ("download", "wget", "curl download")),
-    ("tail_file", "Read end of a file (tail)", ("tail", "log tail")),
     (
         "replace_text",
-        "Search-and-replace in a file",
+        "Regex search-and-replace in a file",
         ("replace", "search replace", "sed"),
     ),
     ("call_python", "Run Python code in-process", ("python", "py", "eval", "code eval")),
+    ("task_list", "Keep a checklist for multi-step work", ("tasks", "todo", "todo list", "checklist", "plan")),
+    ("ask_user", "Ask the user a question mid-task", ("ask", "ask user", "question", "clarify")),
     (
         "session_command",
         "Run allowlisted /set session commands",
@@ -76,30 +78,54 @@ CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search_web": (
         "Search the web. Returns result titles, URLs and snippets. "
-        "Use it for current or changing facts."
-    ),
-    "search_web_fetch_top": (
-        "Search the web and also fetch the text of the top result pages. "
-        "Use it when snippets alone will not answer the question."
+        "Use it for current or changing facts. "
+        "Set fetch_top_n to also get the text of the top result pages."
     ),
     "fetch_page": "Fetch one or more web pages by URL and return their text.",
-    "run_command": "Run a shell command on the user's computer and return its output.",
+    "run_command": (
+        "Run a shell command on the user's computer. "
+        "Returns its output and exit code (0 means success)."
+    ),
     "use_git": "Run a git operation (status, log, diff, add, commit, push, pull or branch) in a repository.",
-    "write_file": "Create a file, or overwrite it, with the given content.",
-    "read_file": "Read a text file and return its contents.",
+    "write_file": (
+        "Create a file, or overwrite it, with the given content. Missing folders are created. "
+        "To change part of an existing file, use edit_file instead."
+    ),
+    "read_file": (
+        "Read a text file. A long file is returned in parts: the result says which lines were "
+        "shown and which offset to use for the next part."
+    ),
+    "edit_file": (
+        "Change part of a file by replacing an exact piece of text with new text. "
+        "Copy old_text exactly from the file, including spaces and indentation. "
+        "This is the normal way to edit code."
+    ),
     "grep": (
         "Search inside files with a regular expression (Python re syntax). "
         "Returns matching lines as path:line:text."
     ),
-    "list_directory": "List the files and folders in a directory.",
+    "find_files": (
+        "Find files by name anywhere under a folder. Use it when you know part of a file's "
+        "name but not where it is. To search inside files, use grep."
+    ),
+    "list_directory": "List the files and folders in a directory. Folders end with /.",
+    "task_list": (
+        "Keep a checklist for a job that needs several steps. Call it once at the start with "
+        "the steps, then again each time a step is finished. Always send the whole list. "
+        "Do not use it for a simple question or a one-step job."
+    ),
+    "ask_user": (
+        "Ask the user a question and wait for their reply. Use it when you cannot "
+        "continue without their answer, such as a choice only they can make. Ask one thing at a time. "
+        "Do not ask about things you can find out with your other tools."
+    ),
     "download_file": "Download a URL and save it to a file.",
-    "tail_file": "Read the last lines of a file.",
     "replace_text": (
-        "Edit a file by replacing text that matches a regular expression. "
-        "If nothing matches, the file is left unchanged and the result says so."
+        "Replace text in a file using a regular expression (Python re syntax). "
+        "Use it only for pattern-based changes; for an ordinary edit use edit_file."
     ),
     "call_python": (
-        "Run Python code and return what it prints, plus its variables. "
+        "Run Python code and return what it prints, plus the values of its variables. "
         "The code must be valid Python only: no shell commands and no prose."
     ),
     "session_command": (

@@ -248,7 +248,10 @@ def environment_block(
         f"- Operating system: {platform.platform()}",
     ]
     if (cwd or "").strip():
-        lines.append(f"- Working directory: {cwd.strip()} (relative paths and commands start here)")
+        lines.append(
+            f"- Working directory: {cwd.strip()}\n"
+            "  Files and commands are relative to it: write short paths like notes.txt or src/main.py."
+        )
     pp = primary_profile
     if pp is not None and getattr(pp, "backend", "") == "hosted":
         lines.append(f"- You are the model {getattr(pp, 'model', '')!r} (hosted API).")

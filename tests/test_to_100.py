@@ -1144,9 +1144,11 @@ def test_list_directory_real(tmp_path, monkeypatch):
 
     (tmp_path / "a.txt").write_text("x", encoding="utf-8")
     (tmp_path / "b.txt").write_text("y", encoding="utf-8")
-    raw = tool_builtins.list_directory(str(tmp_path))
-    names = json.loads(raw)
-    assert "a.txt" in names and "b.txt" in names
+    (tmp_path / "sub").mkdir()
+    lines = tool_builtins.list_directory(str(tmp_path)).splitlines()
+    assert lines == ["sub/", "a.txt  (1 B)", "b.txt  (1 B)"]
+    assert tool_builtins.list_directory(str(tmp_path / "sub")).endswith("is an empty directory.")
+    assert tool_builtins.list_directory(str(tmp_path / "nope")).startswith("List dir error:")
 
 
 # --- weak / dedupe helpers ---

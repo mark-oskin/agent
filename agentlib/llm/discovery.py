@@ -44,3 +44,31 @@ def fetch_ollama_local_model_names(
         if n:
             names.append(n)
     return sorted(set(names))
+
+
+def ollama_context_info_from_show(show: dict[str, Any]) -> tuple[int, int]:
+    """Return ``(model_max_context, modelfile_num_ctx)`` from an ``/api/show`` body; 0 = unknown.
+
+    ``model_max_context`` is what the model architecture supports (``<arch>.context_length``).
+    ``modelfile_num_ctx`` is a ``num_ctx`` parameter baked into the Modelfile, if any.
+    """
+    model_max = 0
+    info = show.get("model_info")
+    if isinstance(info, dict):
+        for key, val in info.items():
+            if str(key).endswith(".context_length"):
+                try:
+                    model_max = max(model_max, int(val))
+                except (TypeError, ValueError):
+                    pass
+    modelfile = 0
+    params = show.get("parameters")
+    if isinstance(params, str):
+        for line in params.splitlines():
+            parts = line.split()
+            if len(parts) >= 2 and parts[0] == "num_ctx":
+                try:
+                    modelfile = int(float(parts[1]))
+                except ValueError:
+                    pass
+    return model_max, modelfile

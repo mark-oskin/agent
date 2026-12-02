@@ -108,7 +108,7 @@ def test_tool_exception_does_not_crash_agent(monkeypatch):
         ("read_file", {"path": "x.txt"}, {"stub_read_file": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
         ("list_directory", {"path": "."}, {"stub_list_directory": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
         ("download_file", {"url": "https://example.com/a", "path": "a.bin"}, {"stub_download_file": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
-        ("tail_file", {"path": "app.log", "lines": 5}, {"stub_tail_file": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
+        ("read_file", {"path": "app.log", "offset": -5}, {"stub_read_file": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
         ("replace_text", {"path": "x.txt", "pattern": "a", "replacement": "b", "replace_all": True}, {"stub_replace_text": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
         ("call_python", {"code": "x=1"}, {"stub_call_python": lambda *_a, **_k: (_ for _ in ()).throw(RuntimeError("boom"))}),
     ],
@@ -152,15 +152,15 @@ def test_use_git_exception_is_caught(monkeypatch):
     assert out == "ok"
 
 
-def test_transcript_tail_file_answer(monkeypatch):
+def test_transcript_read_file_tail_answer(monkeypatch):
     out = run_main(
         monkeypatch,
         ["Show log tail"],
         [
-            j(action="tool_call", tool="tail_file", parameters={"path": "app.log", "lines": 5}),
+            j(action="tool_call", tool="read_file", parameters={"path": "app.log", "offset": -5}),
             j(action="answer", answer="last lines ok"),
         ],
-        stub_tail_file=lambda path, lines=20: "L4\nL5\n",
+        stub_read_file=lambda path: "L4\nL5\n",
     )
     assert out == "last lines ok"
 

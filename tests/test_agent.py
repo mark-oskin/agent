@@ -819,12 +819,12 @@ def test_web_required_blocks_answer_saying_fetch_was_unhelpful(monkeypatch):
     assert out == "ok"
 
 
-def test_search_web_fetch_top_tool_call_runs(monkeypatch):
+def test_search_web_with_fetch_top_n_runs(monkeypatch):
     out = run_main(
         monkeypatch,
         ["q"],
         [
-            json.dumps({"action": "tool_call", "tool": "search_web_fetch_top", "parameters": {"query": "q"}}),
+            json.dumps({"action": "tool_call", "tool": "search_web", "parameters": {"query": "q", "fetch_top_n": 2}}),
             json.dumps({"action": "answer", "answer": "ok"}),
         ],
         route_web="q",

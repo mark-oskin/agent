@@ -8,26 +8,11 @@
     "how do i use",
     "man page",
     "--help",
-    "grounding",
     "new tool",
     "new program",
-    "cheatsheet",
-    "runbook"
+    "cheatsheet"
   ],
-  "tools": [
-    "read_file",
-    "write_file",
-    "list_directory",
-    "replace_text",
-    "run_command",
-    "search_web",
-    "fetch_page",
-    "tail_file",
-    "use_git",
-    "call_python",
-    "download_file"
-  ],
-  "prompt": "Grounded CLI skill (active):\n\n- The user may be asking about a program the model was not trained on. **Do not invent subcommands, flags, or config keys.** Discover them from the environment (`--help`, `--version`, subcommand help) or from bundled/linked documentation.\n- Prefer a short **discover → minimal repro → real task** loop. Log the exact commands and the tool version when reporting success.\n- If the user names a binary, substitute it into the grounding command templates below; do not treat angle-bracket placeholders as literal commands.\n- When `fetch_page` is appropriate, use **official or primary** docs; if the page fails, say so and fall back to help output.\n- If the real task is better done in Python (structured data, parsing JSON), say so and switch approach—this skill is for **shell-first** or **unknown CLI** situations.\n\nSee the bundled reference file below for the full runbook.",
+  "prompt": "Working with a program you may not know:\n- Do not guess subcommands, flags or config keys. Read them from the program itself (`--help`, `--version`, subcommand help) or from its documentation.\n- Work in three stages: find out what the program offers, run the smallest safe command that proves it works, then do the real task in small steps.\n- The grounding commands below are templates: put the real program name in place of <program>.\n- For web documentation, use the official site. If a page fails, say so and fall back to the help output.\n- When you report success, give the exact commands you ran and the program version.",
   "reference_files": [
     "references/grounding_cli_template.md"
   ],

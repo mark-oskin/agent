@@ -166,6 +166,25 @@ def _transcript_append_assistant_user(
     messages.append({"role": "user", "content": user_content})
 
 
+def _run_search_web(deps: ConversationTurnDeps, params: dict) -> str:
+    """``search_web``; with ``fetch_top_n`` it also returns excerpts of the top result pages."""
+    if params.get("fetch_top_n") is not None:
+        return deps.search_web_fetch_top(params.get("query"), params=params)
+    return deps.search_web(params.get("query"), params=params)
+
+
+def _run_ask_user(deps: ConversationTurnDeps, params: dict) -> str:
+    question = deps.scalar_to_str(params.get("question"), "").strip()
+    if not question:
+        return "ask_user error: question is empty."
+    if deps.ask_user is None:
+        return "ask_user error: the user cannot be asked in this session. Make a reasonable assumption and say what you assumed."
+    reply = deps.scalar_to_str(deps.ask_user(question), "").strip()
+    if not reply:
+        return "The user gave no answer. Make a reasonable assumption and say what you assumed."
+    return f"The user answered: {reply}"
+
+
 def _transcript_append_tool_result(
     messages: list,
     raw_msg: Optional[dict],
@@ -226,10 +245,16 @@ def run_agent_conversation_turn(
     set_sink_show_draft(bool(deps.show_draft_enabled()))
     llm_streaming.reset_assistant_answer_streamed()
     et = deps.coerce_enabled_tools(enabled_tools)
+    if deps.ask_user is None and "ask_user" in et:
+        # Nobody to ask (one-shot run, piped input, embedded use): do not offer the tool.
+        et = frozenset(t for t in et if t != "ask_user")
     mandatory_web_tool = preferred_web_search_tool(et)
     if web_required and mandatory_web_tool is None:
         web_required = False
     seen_tool_fingerprints: set = set()
+    last_call_fp: Optional[str] = None
+    same_call_streak = 0
+    ask_user_calls = 0
     reviewed_tool_need = False
     saw_strong_web_result = False
     answered = False
@@ -251,6 +276,7 @@ def run_agent_conversation_turn(
     forced_tool_attempt_after_refusal = False
     tool_call_mode = deps.ollama_tool_call_mode()
     web_verification = bool(deps.web_verification_enabled())
+    output_budget = max(1000, int(deps.tool_output_budget(primary_profile)))
     include_second_opinion = bool(
         second_opinion_enabled
         or deps.hosted_review_ready(cloud_ai_enabled, reviewer_hosted_profile)
@@ -587,8 +613,14 @@ def run_agent_conversation_turn(
                 )
             fp = deps.tool_params_fingerprint(tool, params)
             orig_fp = fp
-            dedupe_ok = tool not in ("read_file", "tail_file", "grep")
+            dedupe_ok = tool not in ("read_file", "grep", "find_files", "task_list", "ask_user")
             skipped_duplicate = bool(dedupe_ok and fp in seen_tool_fingerprints)
+            # Tools that may be repeated (a file can change between reads) are still stopped
+            # when the model makes the very same call again and again with nothing in between.
+            same_call_streak = same_call_streak + 1 if fp == last_call_fp else 1
+            last_call_fp = fp
+            if same_call_streak >= 3 and tool != "ask_user":
+                skipped_duplicate = True
             policy_blocked = False
             transport_tag = ""
             if tool_transport and tool_transport[0] == tool:
@@ -617,8 +649,9 @@ def run_agent_conversation_turn(
                         )
             if skipped_duplicate:
                 result = (
-                    "[Duplicate call skipped: this tool was already run with the same parameters "
-                    "in this session. Use the earlier tool output in this conversation to answer.]"
+                    f"[Not run again: you already called {tool} with exactly these parameters and the "
+                    "result is above. Calling it again will not change the result. "
+                    "Use that result, or call a tool with different parameters.]"
                 )
             else:
                 tool_executed = True
@@ -657,8 +690,8 @@ def run_agent_conversation_turn(
                 elif tool in known and tool not in et and tool != SECOND_OPINION_TOOL_ID:
                     policy_blocked = True
                     result = (
-                        f"Tool error: {tool} is disabled for this run (tool policy). "
-                        "Pick a different allowed tool or respond with action answer."
+                        f"Tool error: {tool} is not available in this session. "
+                        "Use one of your other tools, or answer the user."
                     )
                 else:
                     try:
@@ -684,9 +717,7 @@ def run_agent_conversation_turn(
                                     scalar_to_str=deps.scalar_to_str,
                                 )
                         elif tool == "search_web":
-                            result = deps.search_web(params.get("query"), params=params)
-                        elif tool == "search_web_fetch_top":
-                            result = deps.search_web_fetch_top(params.get("query"), params=params)
+                            result = _run_search_web(deps, params)
                         elif tool == "fetch_page":
                             result = deps.fetch_page(params)
                         elif tool == "run_command":
@@ -697,7 +728,9 @@ def run_agent_conversation_turn(
                                     "with curl/wget to fetch web content. Use fetch_page instead."
                                 )
                             else:
-                                result = turn_support.run_command_with_session_cwd(deps, cmd)
+                                result = turn_support.run_command_with_session_cwd(
+                                    deps, cmd, timeout=params.get("timeout")
+                                )
                         elif tool == "use_git":
                             result = deps.use_git(params)
                         elif tool == "write_file":
@@ -705,7 +738,41 @@ def run_agent_conversation_turn(
                         elif tool == "list_directory":
                             result = deps.list_directory(params.get("path"))
                         elif tool == "read_file":
-                            result = deps.read_file(params.get("path"))
+                            result = deps.read_file(
+                                params.get("path"),
+                                params.get("offset"),
+                                params.get("limit"),
+                                max_chars=output_budget,
+                            )
+                        elif tool == "find_files":
+                            result = deps.find_files(
+                                params.get("pattern"),
+                                params.get("path", "."),
+                                params.get("max_results", 200),
+                            )
+                        elif tool == "task_list":
+                            result = deps.task_list(params.get("tasks"))
+                            if verbose < 1 and not result.startswith("Task list error"):
+                                # Show the checklist to the user as the model works through it.
+                                sink_emit({"type": "output", "text": result.rsplit("\n", 1)[0]})
+                        elif tool == "ask_user":
+                            ask_limit = int(deps.max_ask_user() or 0)
+                            if ask_limit > 0 and ask_user_calls >= ask_limit:
+                                result = (
+                                    f"ask_user error: the limit of {ask_limit} question"
+                                    f"{'s' if ask_limit != 1 else ''} for this request is reached. "
+                                    "Make a reasonable assumption and say what you assumed."
+                                )
+                            else:
+                                ask_user_calls += 1
+                                result = _run_ask_user(deps, params)
+                        elif tool == "edit_file":
+                            result = deps.edit_file(
+                                params.get("path"),
+                                params.get("old_text"),
+                                params.get("new_text"),
+                                params.get("replace_all", False),
+                            )
                         elif tool == "grep":
                             result = deps.grep(
                                 params.get("pattern"),
@@ -717,8 +784,6 @@ def run_agent_conversation_turn(
                             )
                         elif tool == "download_file":
                             result = deps.download_file(params.get("url"), params.get("path"))
-                        elif tool == "tail_file":
-                            result = deps.tail_file(params.get("path"), params.get("lines", 20))
                         elif tool == "replace_text":
                             result = deps.replace_text(
                                 params.get("path"),
@@ -796,7 +861,9 @@ def run_agent_conversation_turn(
                                     "with curl/wget to fetch web content. Use fetch_page instead."
                                 )
                             else:
-                                result = turn_support.run_command_with_session_cwd(deps, cmd)
+                                result = turn_support.run_command_with_session_cwd(
+                                    deps, cmd, timeout=params.get("timeout")
+                                )
                         elif tool == "call_python":
                             result = deps.call_python(params.get("code"), params.get("globals"))
                         elif tool == "session_command":
@@ -804,9 +871,7 @@ def run_agent_conversation_turn(
                                 deps.scalar_to_str(params.get("command"), "")
                             )
                         elif tool == "search_web":
-                            result = deps.search_web(params.get("query"), params=params)
-                        elif tool == "search_web_fetch_top":
-                            result = deps.search_web_fetch_top(params.get("query"), params=params)
+                            result = _run_search_web(deps, params)
                         elif tool == "fetch_page":
                             result = deps.fetch_page(params)
                         note = "[After one user-confirmed corrected retry]\n"
@@ -837,10 +902,8 @@ def run_agent_conversation_turn(
                 # provides the authoritative content). Count that as "strong" too.
                 if tool == "search_web" and not deps.is_tool_result_weak_for_dedup(result):
                     saw_strong_web_result = True
-                elif tool == "search_web_fetch_top" and not deps.is_tool_result_weak_for_dedup(result):
-                    saw_strong_web_result = True
-                    # This tool includes page fetches + excerpts; count that as verification.
-                    rtxt = str(result or "")
+                    # With fetch_top_n the result includes page excerpts; count that as verification.
+                    rtxt = str(result or "") if params.get("fetch_top_n") is not None else ""
                     if rtxt and "[Fetched excerpts]" in rtxt and "Excerpt:" in rtxt and "Fetch error:" not in rtxt[:200]:
                         verified_by_fetch = True
                 elif tool == "fetch_page":
@@ -874,7 +937,12 @@ def run_agent_conversation_turn(
                 response_text,
                 tool,
                 tool_message_content=deps.tool_result_user_message(
-                    tool, params, result, deliverable_reminder=deliverable_reminder, bare=True
+                    tool,
+                    params,
+                    result,
+                    deliverable_reminder=deliverable_reminder,
+                    bare=True,
+                    tool_output_max=output_budget,
                 ),
                 user_message_content=deps.tool_result_user_message(
                     tool,
@@ -882,6 +950,7 @@ def run_agent_conversation_turn(
                     result,
                     deliverable_reminder=deliverable_reminder,
                     native_transport=native_transport,
+                    tool_output_max=output_budget,
                 ),
                 native_transport=native_transport,
             )

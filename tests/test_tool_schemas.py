@@ -24,7 +24,7 @@ def test_ollama_tools_for_enabled_filters_and_sorts():
 
 
 def test_grep_list_directory_replace_text_native_schemas():
-    for tid in ("grep", "list_directory", "replace_text", "search_web_fetch_top"):
+    for tid in ("grep", "list_directory", "replace_text", "edit_file"):
         tool = ollama_function_tool_definition(tid)
         assert tool is not None
         assert tool["function"]["name"] == tid
@@ -35,9 +35,16 @@ def test_grep_list_directory_replace_text_native_schemas():
     assert list_fn["parameters"]["required"] == ["path"]
     replace_fn = ollama_function_tool_definition("replace_text")["function"]
     assert replace_fn["parameters"]["required"] == ["path", "pattern", "replacement"]
-    swft_fn = ollama_function_tool_definition("search_web_fetch_top")["function"]
-    assert swft_fn["parameters"]["required"] == ["query"]
-    assert "fetch_top_n" in swft_fn["parameters"]["properties"]
+    sw_fn = ollama_function_tool_definition("search_web")["function"]
+    assert sw_fn["parameters"]["required"] == ["query"]
+    assert "fetch_top_n" in sw_fn["parameters"]["properties"]
+    edit_fn = ollama_function_tool_definition("edit_file")["function"]
+    assert edit_fn["parameters"]["required"] == ["path", "old_text", "new_text"]
+    read_fn = ollama_function_tool_definition("read_file")["function"]
+    assert {"offset", "limit"} <= set(read_fn["parameters"]["properties"])
+    # Tools merged into others are no longer offered to the model.
+    assert ollama_function_tool_definition("search_web_fetch_top") is None
+    assert ollama_function_tool_definition("tail_file") is None
 
 
 def test_ollama_tools_empty_when_none_enabled():
@@ -46,7 +53,7 @@ def test_ollama_tools_empty_when_none_enabled():
 
 
 def test_use_git_call_python_native_schemas():
-    for tid in ("use_git", "call_python", "run_applescript", "download_file", "tail_file"):
+    for tid in ("use_git", "call_python", "run_applescript", "download_file"):
         tool = ollama_function_tool_definition(tid)
         assert tool is not None
         assert tool["function"]["name"] == tid
@@ -175,4 +182,4 @@ def test_tool_result_user_message_shapes():
     weak = turn_support.tool_result_user_message("search_web", {}, "No results found.", bare=True, **kw)
     assert weak.startswith("No results found.") and "[Note:" in weak
     long = turn_support.tool_result_user_message("read_file", {}, "x" * 50, bare=True, tool_output_max=10)
-    assert long == "x" * 10 + "\n...[output truncated]"
+    assert long == "x" * 10 + "\n...[output truncated: 40 more characters not shown]"

@@ -106,7 +106,7 @@ def search_web_fetch_top(
     fetch_page: callable,
 ) -> str:
     """
-    Combined tool: run `search_web`, then fetch and excerpt the top N URLs (default 10).
+    Combined tool: run `search_web`, then fetch and excerpt the top N URLs (default 3).
 
     Output is a single string containing the original search results plus per-URL excerpts.
     """
@@ -114,15 +114,15 @@ def search_web_fetch_top(
     mr = search_web_effective_max_results(p, settings=settings)
     n = p.get("fetch_top_n")
     try:
-        fetch_top_n = int(float(n)) if n is not None else 10
+        fetch_top_n = int(float(n)) if n is not None else 3
     except Exception:
-        fetch_top_n = 10
+        fetch_top_n = 3
     fetch_top_n = max(1, min(10, int(fetch_top_n)))
 
     listing = search_web(query, params={**p, "max_results": mr}, settings=settings, fetch_page=fetch_page)
     urls = urls_from_search_output(listing, max_urls=fetch_top_n)
     if not urls:
-        return listing + "\\n\\n[Fetched excerpts]\\n(no urls extracted from search results)"
+        return listing + "\n\n[Fetched excerpts]\n(no urls extracted from search results)"
 
     # Fetch in parallel (IO-bound)
     from concurrent.futures import ThreadPoolExecutor, as_completed

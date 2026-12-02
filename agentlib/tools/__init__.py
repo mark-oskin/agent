@@ -7,7 +7,9 @@ from .builtins import (
     replace_text,
     run_command,
     search_web,
-    tail_file,
+    edit_file,
+    find_files,
+    task_list,
     write_file,
 )
 from .plugins import (
@@ -42,7 +44,9 @@ __all__ = [
     "replace_text",
     "run_command",
     "search_web",
-    "tail_file",
+    "edit_file",
+    "find_files",
+    "task_list",
     "write_file",
 ]
 

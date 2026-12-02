@@ -767,24 +767,12 @@ def infer_tool_call_from_bare_args(d: dict, known_tools: FrozenSet[str]) -> Opti
     if query is None and d.get("q") is not None:
         query = d.get("q")
     if query is not None and str(query).strip():
-        if "fetch_top_n" in d and "search_web_fetch_top" in known_tools:
-            params = {"query": query}
-            for k in ("fetch_top_n", "max_results", "region"):
-                if k in d:
-                    params[k] = d[k]
-            return {"action": "tool_call", "tool": "search_web_fetch_top", "parameters": params}
         if "search_web" in known_tools:
             params = {"query": query}
-            for k in ("max_results", "region", "max", "num_results", "limit"):
+            for k in ("max_results", "fetch_top_n", "region", "max", "num_results", "limit"):
                 if k in d:
                     params[k] = d[k]
             return {"action": "tool_call", "tool": "search_web", "parameters": params}
-        if "search_web_fetch_top" in known_tools:
-            return {
-                "action": "tool_call",
-                "tool": "search_web_fetch_top",
-                "parameters": {"query": query},
-            }
 
     if ("url" in d or "urls" in d) and "fetch_page" in known_tools:
         params = {}
@@ -798,6 +786,17 @@ def infer_tool_call_from_bare_args(d: dict, known_tools: FrozenSet[str]) -> Opti
         params = {k: d[k] for k in ("pattern", "path", "glob_pattern", "max_results") if k in d}
         if params:
             return {"action": "tool_call", "tool": "grep", "parameters": params}
+
+    if (
+        path is not None
+        and "edit_file" in known_tools
+        and d.get("old_text") is not None
+        and d.get("new_text") is not None
+    ):
+        params = {"path": path, "old_text": d["old_text"], "new_text": d["new_text"]}
+        if "replace_all" in d:
+            params["replace_all"] = d["replace_all"]
+        return {"action": "tool_call", "tool": "edit_file", "parameters": params}
 
     if path is not None and "read_file" in known_tools and "content" not in d:
         params = {"path": path}
@@ -918,7 +917,7 @@ def normalize_agent_dict(d: dict, deps: AgentJsonDeps) -> dict:
                 params.setdefault(k, out[k])
 
         tool_name = out.get("tool")
-        if tool_name in ("search_web", "search_web_fetch_top"):
+        if tool_name == "search_web":
             for alt in ("q", "search", "keywords", "keyword"):
                 if alt in out and out[alt] is not None:
                     params.setdefault("query", out[alt])
