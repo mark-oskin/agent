@@ -1,5 +1,5 @@
 {
-  "description": "Documentation and technical writing: README, ADRs, API docs, and clear structure for new readers.",
+  "description": "Documentation: READMEs, guides and API docs for new readers.",
   "triggers": [
     "readme",
     "documentation",

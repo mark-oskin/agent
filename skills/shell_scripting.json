@@ -1,5 +1,5 @@
 {
-  "description": "Shell scripting: bash/sh when the shell is the right tool, strict mode, POSIX vs bash-isms, and safe automation.",
+  "description": "Shell scripts: bash or sh, strict mode and safe quoting.",
   "triggers": [
     "bash",
     "shell script",

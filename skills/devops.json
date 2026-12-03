@@ -1,0 +1,13 @@
+{
+  "description": "Operations: deploys and servers, with backups and rollbacks.",
+  "triggers": [
+    "deploy",
+    "rollback",
+    "ci pipeline",
+    "systemd",
+    "terraform",
+    "ansible",
+    "outage"
+  ],
+  "prompt": "Operations work:\n- Before changing anything, find out which environment this is (local, staging or production) and what is running now.\n- Prefer changes that can be undone, and say how to roll each one back before making it.\n- Make a backup before touching data or configuration that cannot be recreated.\n- Work in small steps and check after each one that the service is still healthy.\n- Before a command that deletes, restarts or deploys to production, show it and get the user's agreement.\n- Never print or store secrets."
+}

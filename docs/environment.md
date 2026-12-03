@@ -15,7 +15,7 @@ A setting in the `agent` group goes by its bare name in the REPL (`streaming`); 
 
 The main CLI does **not** read **`AGENT_BROWSER_ENGINE`** or **`BRAVE_SEARCH_API_KEY`** from the process environment. Configure the Playwright default engine with prefs **`default_browser_engine`** (`chromium` / `webkit` / `safari` aliases as in `tools/web.py`), and the Brave Search API key with **`brave_search_api_key`** when **`search_web_backend`** is **`brave`**.
 
-No other **`AGENT_*`** names are read via `os.environ` in **`agentlib/`** for the main CLI today. Directory overrides for tools and skills are the prefs keys **`tools_dir`** and **`skills_dir`** (or top-level snapshot fields accepted on load — see `agentlib/prefs/bootstrap.py`), not separate `AGENT_TOOLS_DIR` / `AGENT_SKILLS_DIR` env vars.
+No other **`AGENT_*`** names are read via `os.environ` in **`agentlib/`** for the main CLI today. The tools directory and your own skills directory are the settings **`tools_dir`** and **`skills_dir`**, not separate `AGENT_TOOLS_DIR` / `AGENT_SKILLS_DIR` env vars.
 
 ---
 

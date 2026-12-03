@@ -1,0 +1,12 @@
+{
+  "description": "Writing: clear, well-ordered text for a stated reader.",
+  "triggers": [
+    "write an email",
+    "write a letter",
+    "blog post",
+    "essay",
+    "proofread",
+    "rewrite this"
+  ],
+  "prompt": "Writing:\n- Know the reader and the purpose before writing. If either is unclear, say what you assumed.\n- Put the main point first. Keep to one idea per paragraph.\n- Use plain words and short sentences. Cut filler and repetition.\n- Use headings and lists only where they help the reader find things.\n- Deliver the finished text itself, not a description or outline of it, unless an outline was asked for.\n- When editing the user's text, keep their facts and meaning."
+}

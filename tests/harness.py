@@ -49,7 +49,6 @@ def build_test_session(
     """
     from agentlib.llm.profile import default_primary_llm_profile
     from agentlib.llm import usage as llm_usage
-    from agentlib import prompt_templates_io
     from agentlib.skills.loader import load_skills_from_dir
     from agentlib import prefs as prefs_mod
 
@@ -71,16 +70,10 @@ def build_test_session(
         reviewer_hosted_profile=None,
         reviewer_ollama_model=None,
         skills_map=load_skills_from_dir(app.default_skills_dir()),
-        prompt_templates=prompt_templates_io.load_prompt_templates_from_dir(
-            app.default_prompt_templates_dir()
-        ),
-        prompt_template_default="coding",
-        prompt_templates_dir=app.default_prompt_templates_dir(),
         skills_dir=app.default_skills_dir(),
         tools_dir=app.default_tools_dir(),
         system_prompt_override=None,
         system_prompt_path=None,
-        session_prompt_template=None,
         fetch_ollama_local_model_names=lambda: [],
         format_last_ollama_usage_for_repl=lambda: llm_usage.format_last_ollama_usage_for_repl(
             None, app._chars_per_token_estimator

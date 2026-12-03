@@ -1,0 +1,11 @@
+{
+  "description": "Debugging: reproduce, test one cause at a time, fix the cause.",
+  "triggers": [
+    "debug",
+    "stack trace",
+    "traceback",
+    "why does this fail",
+    "why is this failing"
+  ],
+  "prompt": "Debugging:\n- Restate the symptom: what happens, what should happen, and how to make it happen again.\n- Reproduce the problem before changing anything. Read the real error text and logs.\n- List two to four possible causes, then run the quickest check that tells them apart.\n- Change one thing at a time and run again after each change.\n- Fix the cause, not the symptom, and show that the original failure is gone."
+}

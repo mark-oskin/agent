@@ -31,7 +31,7 @@ def match_skill_detail(
     best_len = 0
     for sid, data in skills.items():
         d = data if isinstance(data, dict) else {}
-        for tr in d.get("triggers") or [sid]:
+        for tr in d.get("triggers") or []:
             t = (str(tr) or "").lower().strip()
             if not t:
                 continue

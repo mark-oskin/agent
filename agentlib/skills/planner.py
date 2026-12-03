@@ -57,7 +57,10 @@ def skill_plan_steps(
         "\n--- Planner instructions ---\n"
         + planner
         + f"\n\nContext: today's date (system clock) is {today_str}.\n"
-        "If the request is vague, list questions and still give a best-guess plan."
+        "If the request is vague, list questions and still give a best-guess plan.\n"
+        "Match the plan to the size of the request: something that can be done in one go is a "
+        "plan with exactly one step. Never add a step that only checks, restates or presents "
+        "an earlier step."
     )
     user_body = user_request
     msgs: list = [

@@ -101,8 +101,8 @@ def load_skills_from_dir(dir_path: str) -> dict:
         )
         prompt = expand_skill_artifacts(dir_path, meta, base_prompt)
         tr = meta.get("triggers")
-        if not isinstance(tr, list) or not tr:
-            tr = [name]
+        if not isinstance(tr, list):
+            tr = []
         triggers = [str(t).strip() for t in tr if str(t).strip()]
         tools = meta.get("tools")
         if tools is not None and not isinstance(tools, list):
@@ -135,3 +135,11 @@ def load_skills_from_dir(dir_path: str) -> dict:
         }
     return out
 
+
+
+def load_skills(builtin_dir: str, user_dir: Optional[str] = None) -> dict:
+    """The shipped skills, plus the user's own from ``user_dir`` (a same-named file wins)."""
+    out = load_skills_from_dir(builtin_dir)
+    if user_dir and os.path.abspath(user_dir) != os.path.abspath(builtin_dir):
+        out.update(load_skills_from_dir(user_dir))
+    return out

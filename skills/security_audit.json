@@ -1,0 +1,11 @@
+{
+  "description": "Security review: threat model, findings by severity, fixes.",
+  "triggers": [
+    "security audit",
+    "security review",
+    "threat model",
+    "vulnerability",
+    "vulnerabilities"
+  ],
+  "prompt": "Security review:\n- Map the system first: what is valuable, who can reach it, where untrusted input enters, and where trust levels change.\n- Check the common faults: injection, missing authentication or permission checks, secrets in code or logs, unsafe file paths, unsafe deserialisation, out-of-date dependencies.\n- Read the real code and configuration; do not assume a check exists.\n- For each finding give where it is, how it could be abused, how serious it is, and the fix.\n- Report the most serious first, and say what you did not look at.\n- Only examine and test systems the user owns or is authorised to test."
+}

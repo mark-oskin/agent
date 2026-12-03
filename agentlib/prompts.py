@@ -4,8 +4,8 @@ Layout of the system message (see :func:`build_agent_system_message`)::
 
     <base prompt>        native or JSON protocol; or the user's own prompt
     <tool list>          JSON tool-call mode only (native mode sends schemas instead)
-    <template overlay>   e.g. the "coding" prompt template
-    <active skill>
+    <skill in use>       e.g. "coding" (/skill use, or the skill setting)
+    <active skill>       the skill of a /skill run request or a trigger match
     <environment>        date, OS, working directory, model
 
 Design rules, because the target includes very small local models:
@@ -19,7 +19,6 @@ Design rules, because the target includes very small local models:
 
 from __future__ import annotations
 
-import os
 import platform
 from typing import AbstractSet, Callable, Optional
 
@@ -77,9 +76,8 @@ JSON_SYSTEM_INSTRUCTIONS = (
     "- Do not describe your process or these instructions unless the user asks."
 )
 
-#: In a custom system prompt or prompt template, this token is replaced by the built-in prompt
-#: for the active tool-call mode (plus the tool list in JSON mode). ``overlay`` templates are
-#: stored as ``"{{default_prompt}}\n\n<template text>"``.
+#: In a custom system prompt this token is replaced by the built-in prompt for the active
+#: tool-call mode (plus the tool list in JSON mode).
 DEFAULT_PROMPT_PLACEHOLDER = "{{default_prompt}}"
 
 _JSON_ONLY_TAIL = "Respond with JSON only. No other text."
@@ -164,11 +162,11 @@ def effective_system_instruction_text_for_tools(
     primary_profile=None,
     include_second_opinion: bool = False,
 ) -> str:
-    """Base prompt + tool list (+ template overlay) for the active tool-call mode.
+    """Base prompt + tool list (+ the skill in use) for the active tool-call mode.
 
     * no override: the built-in prompt.
-    * override containing ``{{default_prompt}}`` (every ``overlay`` template): the built-in
-      prompt is substituted there.
+    * override containing ``{{default_prompt}}`` (any prompt with a skill in use): the
+      built-in prompt is substituted there.
     * any other override: used as written, with the tool list appended when the mode needs one.
     """
     if tool_call_mode is not None:
@@ -195,35 +193,17 @@ def effective_system_instruction_text_for_tools(
     return s + ("\n\n" + tool_block if tool_block else "")
 
 
-def resolve_prompt_template_text(name: str, templates: dict) -> Optional[str]:
-    """Resolve a template name to a session system prompt string.
+def system_prompt_with_skill(override: Optional[str], skill_prompt: Optional[str]) -> Optional[str]:
+    """The session's system prompt with the skill in use added after it.
 
-    ``kind: "full"`` templates replace the built-in prompt. ``overlay`` templates (the default)
-    add to it: the result starts with :data:`DEFAULT_PROMPT_PLACEHOLDER`, which is expanded
-    per request so the overlay works in both native and JSON tool-call modes.
+    The result keeps :data:`DEFAULT_PROMPT_PLACEHOLDER` for the built-in prompt, which is
+    expanded per request so the skill works in both native and JSON tool-call modes.
     """
-    key = (name or "").strip()
-    if not key:
-        return None
-    t = templates.get(key)
-    if not isinstance(t, dict):
-        return None
-    kind = str(t.get("kind") or "overlay").strip().lower()
-    text = t.get("text")
-    path = t.get("path")
-    if text is None and isinstance(path, str) and path.strip():
-        p = os.path.abspath(os.path.expanduser(path.strip()))
-        try:
-            with open(p, "r", encoding="utf-8") as f:
-                text = f.read()
-        except OSError:
-            text = None
-    if not isinstance(text, str) or not text.strip():
-        return None
-    body = text.strip()
-    if kind == "full":
-        return body
-    return DEFAULT_PROMPT_PLACEHOLDER + "\n\n" + body
+    text = (skill_prompt or "").strip()
+    if not text:
+        return override
+    base = str(override).strip() if override is not None else ""
+    return (base or DEFAULT_PROMPT_PLACEHOLDER) + "\n\n" + text
 
 
 def effective_system_instruction_text(

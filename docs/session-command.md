@@ -52,7 +52,7 @@ Progress in the TUI/CLI still shows lines like `→ [native] session_command Too
 |---------|--------|
 | `/quit`, `/exit`, `/q` | Ends the session |
 | `/while` | Unbounded agent loop |
-| `/skill`, `/use-skill`, `/use-skills`, `/reuse-skill` | Multi-step agent workflows |
+| `/skill run`, `/skill auto` | Start work of their own (`/skill list`, `show`, `use` and `off` are allowed) |
 
 After **`/lock`**, commands that change settings, tools, prompts or MCP servers are rejected (**`/show`**, **`/tools`** and other read-only forms still work); the error text is returned to the model.
 

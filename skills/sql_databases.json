@@ -1,5 +1,5 @@
 {
-  "description": "SQL and databases: schemas, queries, migrations, and safe operations (read vs destructive).",
+  "description": "SQL and databases: schemas, queries, migrations and safe changes.",
   "triggers": [
     "sql",
     "database",

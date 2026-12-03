@@ -1,6 +1,6 @@
 # Developer guide
 
-The repo ships a thin **`agent.py`** entrypoint; almost all behavior lives in **`agentlib/`** (CLI in `agentlib/app.py`, REPL loop in `agentlib/repl/loop.py`, session and slash commands in `agentlib/session.py`, the settings commands in `agentlib/settings_commands.py`). Data directories include `skills/`, `prompt_templates/`, and optional plugin tools under `tools/`.
+The repo ships a thin **`agent.py`** entrypoint; almost all behavior lives in **`agentlib/`** (CLI in `agentlib/app.py`, REPL loop in `agentlib/repl/loop.py`, session and slash commands in `agentlib/session.py`, the settings commands in `agentlib/settings_commands.py`). Data directories include `skills/` and optional plugin tools under `tools/`.
 
 If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and this file when programmers need new facts.
 
@@ -10,7 +10,7 @@ If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and th
 
 At a high level the agent runs a loop:
 
-1. Build a **system message** (built-in prompt for the tool-call mode + prompt-template overlay + optional active skill + environment facts). See [Prompts](#prompts).
+1. Build a **system message** (built-in prompt for the tool-call mode + the skill in use + the skill of a `/skill run` request + environment facts). See [Prompts](#prompts).
 2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents). With the default `tool_call_mode: native`, tool schemas go in the request's `tools` field; in `json` mode (and as an automatic fallback when a native reply is unusable) the request uses `format: json`.
 3. Normalize the reply — native `tool_calls` or JSON-in-content — into one **agent dict** with `action: "tool_call" | "answer" | "error"` (`agentlib/agent_json.py`).
 4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (refusal-despite-tools, deliverable read-back, and — only with `web_verification` on — the web-verification gates) that can push the model back into the loop.
@@ -28,9 +28,9 @@ The main pieces:
 There is **one** CLI path and **one** place that wires a session:
 
 - **`agentlib.app.main(argv, app=...)`** is the CLI (`agent.py` and the `agent` console script). `AgentApp.run(argv)` just delegates to it. With a question it runs a one-shot turn; without one it calls `AgentApp.run_interactive`.
-- **`AgentApp.build_session(...)`** constructs every `AgentSession` — for the stdin REPL (`run_interactive`), for embedding and TUI lanes (`agentlib.embedding.build_embedded_session`), and for tests (`tests/harness.py::build_test_session`). Callers pass session *state* (tools, profiles, templates, dirs); extra keyword arguments override individual `AgentSession` wiring arguments (host hooks such as `python_fork_agent`, or stubs in tests). When `AgentSession.__init__` gains a dependency, add it there only.
+- **`AgentApp.build_session(...)`** constructs every `AgentSession` — for the stdin REPL (`run_interactive`), for embedding and TUI lanes (`agentlib.embedding.build_embedded_session`), and for tests (`tests/harness.py::build_test_session`). Callers pass session *state* (tools, profiles, skills, dirs); extra keyword arguments override individual `AgentSession` wiring arguments (host hooks such as `python_fork_agent`, or stubs in tests). When `AgentSession.__init__` gains a dependency, add it there only.
 - **`AgentApp.load_session_defaults()`** loads prefs, reloads plugin toolsets (so a `tools_dir` override applies) and calls `ensure_mcp()`.
-- **`AgentApp.resolve_session_prompt()`** picks a new session's starting system prompt (explicit prefs prompt, else `--prompt-template`, else the default template). The stdin REPL and embedded/TUI sessions both use it, so every front end starts on the same prompt.
+- **`AgentSession.system_prompt_for_turn()`** is the session's system prompt override with the skill in use added (`prompts.system_prompt_with_skill`). `skill_in_use()` is the session's own choice (`/skill use`, `--skill`), else the `skill` setting, so every front end starts on the same prompt.
 - Shared helpers that used to be copied per caller are `AgentApp` methods: `hosted_review_ready`, `build_agent_system_message`, `prepare_agent_turn_messages`, `while_condition_judge`, `describe_llm_profile_short`, `format_session_*_line`.
 
 ### MCP lifecycle
@@ -52,24 +52,21 @@ After each swap the app reconciles every live session it built (`AgentSession.mc
 
 ## Data directories
 
-### Prompt templates
-
-- Stored as JSON in `prompt_templates/`
-- Selected by `--prompt-template` or `/template ...`
-- Directory resolution: `AgentApp.resolved_prompt_templates_dir`; loading/merging: `agentlib/prompt_templates_io.py`; name → text: `prompts.resolve_prompt_template_text`.
-
 ### Skills
 
-Skills are JSON files under `skills/` (or prefs `skills_dir` / legacy top-level `skills_dir`; see [Configuration & environment](docs/environment.md)).
+Skills are JSON files: the shipped ones in `skills/`, plus the user's own from the `skills_dir` setting (`AgentApp.load_skills`; a same-named file of the user's wins). User guide: [docs/skills.md](docs/skills.md).
 
 Each skill can define:
 
-- `triggers`: phrases for matching a user request
-- `tools`: optional tool allowlist when the skill is active (omit to keep the session's tools; the bundled skills omit it so they cannot go stale when tools change)
-- `prompt`: extra instructions appended to the system message. Keep it short and concrete: plain bullets, one instruction each, no banner line (the loader adds `--- Active skill ---`)
-- `workflow`: optional multi-step plan execution (`max_steps`, planner prompt, step prompt)
+- `description`: one line, shown by `/skill list` and given to the model by `/skill auto`
+- `prompt`: the instructions. Keep it short and concrete: a heading line and plain bullets, one instruction each
+- `triggers`: phrases for matching a request (only with `skill_auto_match_triggers`; a skill without triggers is never matched)
+- `tools`: optional tool allowlist for a `/skill run` request (omit to keep the session's tools; the shipped skills omit it so they cannot go stale when tools change)
+- `workflow`: optional multi-step plan execution (`max_steps`, planner prompt, step prompt), used by `/skill run` and `/skill auto` only
 
-Code lives in **`agentlib/skills/`**: `loader.load_skills_from_dir`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The session runs them in `AgentSession._run_with_selected_skill`.
+A skill reaches the model in one of two places. The skill **in use** for the session is appended to the system prompt as plain text. The skill of a `/skill run` request or a trigger match is appended under an `--- Active skill ---` banner (`skill_suffix`), and is left out when it is the skill already in use.
+
+Code lives in **`agentlib/skills/`**: `loader.load_skills`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The command is `agentlib/skill_commands.py`; the session runs a request in `AgentSession._run_with_selected_skill`.
 
 ## Prompts
 
@@ -78,8 +75,8 @@ Everything the model is told is built in `agentlib/prompts.py` (system message),
 - **Two built-in prompts, one per transport.** `NATIVE_SYSTEM_INSTRUCTIONS` (default) and `JSON_SYSTEM_INSTRUCTIONS` share the same behaviour rules; only the JSON one explains the `{"action": ...}` protocol. Native-mode text — prompt, nudges, follow-ups — must never show the JSON tool-call shape: small models copy any format they are shown. Tests enforce this.
 - **Tools are described once.** Native mode sends schemas and the system prompt names no tools. JSON mode (and hosted backends) renders the same description + schema into a `Tools:` list. Only enabled tools appear; disabled tools are never mentioned.
 - **Tool-specific guidance goes in that tool's description**, not the base prompt, so it is present only when the tool is.
-- **Templates.** `overlay` templates resolve to `{{default_prompt}}` + their text; the placeholder is expanded per request, so one template works in both modes. `full` templates and `/prompt` text are used as written (JSON mode appends the tool list).
-- **System message order:** prompt, tool list (JSON mode), overlay, active skill, `Environment:` (date, OS, working directory, model), and in JSON mode a final "Respond with JSON only" line.
+- **Skill in use.** `system_prompt_with_skill` returns `{{default_prompt}}` + the skill's text; the placeholder is expanded per request, so one skill works in both modes. `/prompt` text is used as written (JSON mode appends the tool list), with the skill after it.
+- **System message order:** prompt, tool list (JSON mode), skill in use, active skill, `Environment:` (date, OS, working directory, model), and in JSON mode a final "Respond with JSON only" line.
 - **User turns are stored exactly as typed.** `normalize_transcript_messages` strips the `User request:` wrapper from transcripts saved by older versions.
 - **Tool results are sent once.** A native tool call gets a `tool` role message holding only the output. A tool call written as JSON text gets a user message `Result of <tool>: …` plus one line on what to do next.
 - **Harness nudges** (invalid reply, truncated JSON, …) are short, say what was wrong and what to do, and have native and JSON wordings.

@@ -1,0 +1,9 @@
+{
+  "description": "Refactoring: small steps that keep behaviour, backed by tests.",
+  "triggers": [
+    "refactor",
+    "clean up this code",
+    "simplify this code"
+  ],
+  "prompt": "Refactoring:\n- Change how the code is written, not what it does.\n- Run the tests before starting. If the code you will touch has none, first add tests for what it does now.\n- Work in small steps (extract a function, rename, remove duplication, simplify a condition) and run the tests after each one.\n- Keep refactoring apart from bug fixes and new features. If you find a bug, report it; do not fix it silently.\n- Stop when the code is clear. Do not rewrite what already works."
+}

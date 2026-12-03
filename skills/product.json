@@ -1,0 +1,11 @@
+{
+  "description": "Product work: user stories, acceptance criteria and trade-offs.",
+  "triggers": [
+    "user story",
+    "user stories",
+    "acceptance criteria",
+    "product requirements",
+    "roadmap"
+  ],
+  "prompt": "Product work:\n- Start from the user: who has the problem, what they are trying to do, and what they do today.\n- Write requirements as user stories, each with acceptance criteria that can be checked.\n- Say what is out of scope.\n- Name the trade-offs and risks of each choice, and the measure that will show whether it worked.\n- End with a short plan: the smallest version worth shipping first, then what follows."
+}

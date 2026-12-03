@@ -1,4 +1,4 @@
-"""/set, /show, /reset and the noun commands (/tools, /prompt, /template): one grammar,
+"""/set, /show, /reset and the noun commands (/tools, /prompt, /skill): one grammar,
 one name per setting, and settings that extensions add."""
 
 from __future__ import annotations
@@ -100,19 +100,72 @@ def test_prompt_commands(run, tmp_path):
     assert "Usage:" in run("/prompt") and "Usage:" in run("/prompt frobnicate")
 
 
-def test_template_commands(run):
+def test_skill_commands(run):
     session = run.session
-    assert "- concise" in run("/template list")
-    assert "Using template 'concise'" in run("/template use concise")
-    assert session.session_prompt_template == "concise"
-    assert "(in use)" in run("/template list")
-    assert "No template named 'nope'" in run("/template use nope")
-    assert "saved" in run("/template set mine Be terse.")
-    assert session.prompt_templates["mine"]["text"] == "Be terse."
-    assert "Default template is now 'mine'" in run("/template default mine")
-    assert "Deleted template 'mine'" in run("/template delete mine")
-    assert "is a file" in run("/template delete concise")  # shipped templates are not deleted
-    assert "Usage:" in run("/template")
+    assert session.skill_in_use() == "coding"  # the skill setting's default
+    assert "* coding" in run("/skill") and "  concise" in run("/skill list")
+    assert "Skill 'coding' (in use)" in run("/skill show")
+
+    assert "Using skill 'concise'" in run("/skill use concise")
+    assert session.skill_in_use() == "concise"
+    assert session.system_prompt_for_turn().endswith(session.skills_map["concise"]["prompt"])
+    assert session.session_system_prompt is None  # a skill is not a prompt override; /save skips it
+    assert "with skill 'concise'" in run("/prompt show")
+    assert "Did you mean concise" in run("/skill use concis")
+
+    assert "No skill in use" in run("/skill off")
+    assert session.skill_in_use() is None and session.system_prompt_for_turn() is None
+    assert "No skill in use" in run("/skill show")
+    assert "Workflow: plans up to 6 steps" in run("/skill show git")
+
+    # The setting is what sessions start with; a session that chose for itself keeps its choice.
+    assert "skill = teacher" in run("/set skill teacher")
+    assert session.skill_in_use() is None
+    session.session_skill = None
+    assert session.skill_in_use() == "teacher"
+    assert "No skill named 'nope'" in run("/set skill nope")
+    assert "skill = off" in run("/set skill off") and session.skill_in_use() is None
+    run("/reset skill")
+    assert session.skill_in_use() == "coding"
+
+    assert "Loaded" in run("/skill reload")
+    assert "Usage:" in run("/skill frobnicate") and "Usage: /skill run" in run("/skill run git")
+    assert "Use /skill run git REQUEST" in run("/skill git commit my work")
+    assert "/skill reuse is gone" in run("/skill reuse again")
+
+
+def test_a_custom_prompt_keeps_the_skill_and_pin_freezes_both(run):
+    session = run.session
+    run("/prompt set You are a pirate.")
+    assert session.system_prompt_for_turn() == (
+        "You are a pirate.\n\n" + session.skills_map["coding"]["prompt"]
+    )
+    run("/prompt pin")
+    assert session.skill_in_use() is None  # now part of the pinned text, not added twice
+    assert session.system_prompt_for_turn().count(session.skills_map["coding"]["prompt"]) == 1
+
+
+def test_skill_run_applies_the_skill_to_one_request(run, monkeypatch):
+    session = run.session
+    seen = {}
+    monkeypatch.setattr(
+        session, "_prepare_agent_turn_messages",
+        lambda req, *a, **kw: seen.update(req=req, **kw) or ("SYS", req),
+    )
+    monkeypatch.setattr("agentlib.session.run_agent_conversation_turn", lambda *a, **k: (True, "done"))
+    run("/skill run teacher explain recursion")
+    assert seen["req"] == "explain recursion"
+    assert seen["skill_suffix"] == session.skills_map["teacher"]["prompt"]
+    assert seen["system_instruction_override"].endswith(session.skills_map["coding"]["prompt"])
+    # The skill already in use for the session is not sent a second time.
+    run("/skill run coding fix it")
+    assert seen["skill_suffix"] == ""
+
+
+def test_removed_commands_point_to_their_replacement(run, capsys):
+    for line, new in (("/template list", "/skill list"), ("/use-skill git x", "/skill run"), ("/use-skills x", "/skill auto")):
+        run(line)
+        assert new in capsys.readouterr().out, line
 
 
 def test_tab_completion_offers_names_then_values(run):
@@ -124,7 +177,10 @@ def test_tab_completion_offers_names_then_values(run):
     assert "mcp_enabled" not in complete_repl_candidates(session, "/set mcp", 8)  # owned by /mcp
     assert "enable" in complete_repl_candidates(session, "/tools e", 8)
     assert "read_file" in complete_repl_candidates(session, "/tools disable read_", 20)
-    assert "concise" in complete_repl_candidates(session, "/template use c", 15)
+    assert "concise" in complete_repl_candidates(session, "/skill use c", 12)
+    assert "run" in complete_repl_candidates(session, "/skill r", 8)
+    assert complete_repl_candidates(session, "/set skill of", 13) == ["off"]
+    assert "teacher" in complete_repl_candidates(session, "/set skill te", 13)
 
 
 def test_unknown_names_in_the_prefs_file_are_reported_once(monkeypatch, capsys):

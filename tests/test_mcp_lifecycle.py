@@ -91,19 +91,17 @@ def test_superseded_resync_is_dropped(app):
     assert _FakeCluster.built == []
 
 
-def test_embedded_session_starts_on_default_prompt_template(app):
-    """Embedded/TUI sessions use the same default template as the stdin REPL."""
+def test_embedded_session_starts_with_the_default_skill(app):
+    """Embedded/TUI sessions use the same default skill as the stdin REPL."""
     from agentlib import prompts
     from agentlib.embedding import build_embedded_session
 
     _, sess = build_embedded_session(app=app)
-    assert sess.session_prompt_template == "coding"
-    assert sess.session_system_prompt == prompts.resolve_prompt_template_text(
-        "coding", sess.prompt_templates
+    assert sess.skill_in_use() == "coding"
+    assert sess.session_system_prompt is None and sess._system_prompt_explicit is False
+    assert sess.system_prompt_for_turn() == (
+        prompts.DEFAULT_PROMPT_PLACEHOLDER + "\n\n" + sess.skills_map["coding"]["prompt"]
     )
-    assert sess._system_prompt_explicit is False
-
-
 def test_sessions_follow_discovered_tools_across_reconnects(app):
     from agentlib.embedding import build_embedded_session
 

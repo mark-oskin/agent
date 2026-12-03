@@ -1,0 +1,11 @@
+{
+  "description": "Code review: bugs and security first, with specific fixes.",
+  "triggers": [
+    "code review",
+    "review this code",
+    "review my code",
+    "review the diff",
+    "review this pr"
+  ],
+  "prompt": "Code review:\n- Read the code with tools before judging it; do not review from a description alone.\n- Look for, in this order: wrong behaviour, security problems, missing error handling, then readability and speed.\n- For each finding give the file and line, what goes wrong and when, and a specific fix.\n- Report the most serious findings first. If you found nothing serious, say so plainly.\n- Do not change the code unless the user asks for the fixes."
+}

@@ -36,6 +36,9 @@ def test_blocked_commands():
     assert normalize_allowlisted_session_command("/quit") is None
     assert normalize_allowlisted_session_command("/while 'x' do 'y'") is None
     assert normalize_allowlisted_session_command("/skill auto hi") is None
+    assert normalize_allowlisted_session_command("/skill run git commit it") is None
+    assert normalize_allowlisted_session_command("/skill list") == "/skill list"
+    assert normalize_allowlisted_session_command("/skill use concise") == "/skill use concise"
 
 
 def test_previously_blocked_commands_now_allowed():

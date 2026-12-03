@@ -9,10 +9,8 @@ from typing import Callable, Optional, Tuple
 _BLOCKED_EXACT = frozenset({"/quit", "/exit", "/q"})
 _BLOCKED_PREFIXES = (
     "/while",
-    "/skill",
-    "/use-skill",
-    "/use-skills",
-    "/reuse-skill",
+    "/skill run",
+    "/skill auto",
 )
 
 

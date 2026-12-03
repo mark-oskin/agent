@@ -1,0 +1,12 @@
+{
+  "description": "Performance: measure, fix the largest cost, measure again.",
+  "triggers": [
+    "too slow",
+    "speed up",
+    "profiling",
+    "optimize",
+    "optimise",
+    "bottleneck"
+  ],
+  "prompt": "Performance work:\n- Measure before changing anything: time the slow case and find where the time goes with a profiler or timers.\n- Fix the largest cost first. Do not optimise code the measurement did not point to.\n- Prefer a better algorithm or doing less work over low-level tricks.\n- Measure again after the change, on the same case, and report before and after.\n- Check the result is still correct, and say what the change costs in memory or complexity."
+}

@@ -9,7 +9,7 @@ def test_clear_with_emit_does_not_duplicate_sink_output():
     calls: list[dict] = []
     _, sess = build_embedded_session(verbose=0)
     r = sess.execute_line("/clear", emit=lambda ev: calls.append(ev))
-    msg = "Context cleared (including stored skill for /skill reuse)."
+    msg = "Context cleared."
     sink_hits = [
         c
         for c in calls

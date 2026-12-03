@@ -1,5 +1,5 @@
 {
-  "description": "REST/HTTP APIs and OpenAPI: design contracts, map endpoints to code, read and validate specs.",
+  "description": "HTTP APIs and OpenAPI: design, document and implement endpoints.",
   "triggers": [
     "openapi",
     "swagger",
@@ -10,8 +10,7 @@
     "json schema",
     "webhook",
     "oauth",
-    "jwt",
-    "graphql"
+    "jwt"
   ],
   "prompt": "API work:\n- Find out first: who calls the API, how they authenticate, the error format, pagination, and how versions are handled.\n- Keep one source of truth. If there is an OpenAPI file, update it together with the code and its examples.\n- Be exact about methods, paths, query parameters, headers, body schemas and status codes (for example 201 for a create, not 200).\n- When working from code, trace each route to its handler and read the real request and response types.\n- Use placeholders, never real tokens or keys, in examples.\n- Say whether a change breaks existing clients or only adds to the API.",
   "workflow": {

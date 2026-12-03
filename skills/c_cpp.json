@@ -1,5 +1,5 @@
 {
-  "description": "C and C++: write, build, and debug systems code with CMake, sanitizer-safe defaults, and clear ABI/correctness thinking.",
+  "description": "C and C++: build systems, memory bugs and sanitizers.",
   "triggers": [
     "c++",
     "cpp",

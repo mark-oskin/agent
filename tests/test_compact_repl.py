@@ -39,7 +39,6 @@ def test_compact_repl_replaces_messages(monkeypatch, capsys):
 
     sess.messages.append({"role": "user", "content": "first question"})
     sess.messages.append({"role": "assistant", "content": "first answer"})
-    sess.last_reuse_skill_id = "sid"
     sess.repl_last_user_query = "q"
     sess.repl_last_assistant_answer = "a"
 
@@ -49,7 +48,6 @@ def test_compact_repl_replaces_messages(monkeypatch, capsys):
     assert len(sess.messages) == 1
     assert sess.messages[0].get("role") == "system"
     assert "COMPRESSED_BODY" in (sess.messages[0].get("content") or "")
-    assert sess.last_reuse_skill_id is None
     assert sess.repl_last_user_query is None
     assert sess.repl_last_assistant_answer is None
 

@@ -30,11 +30,6 @@ def build_agent_prefs_payload(
     session_save_path: Optional[str],
     system_prompt_override: Optional[str] = None,
     system_prompt_path_override: Optional[str] = None,
-    prompt_templates: Optional[dict] = None,
-    prompt_template_default: Optional[str] = None,
-    prompt_templates_dir: Optional[str] = None,
-    skills_dir: Optional[str] = None,
-    tools_dir: Optional[str] = None,
     verbose_level: int = 0,
     enabled_toolsets: Optional[AbstractSet[str]] = None,
     full_snapshot: bool = False,
@@ -71,13 +66,6 @@ def build_agent_prefs_payload(
         payload["system_prompt_path"] = os.path.abspath(os.path.expanduser(spp))
     elif system_prompt_override is not None and str(system_prompt_override).strip():
         payload["system_prompt"] = str(system_prompt_override)
-    if prompt_templates is not None:
-        payload["prompt_templates"] = prompt_templates
-    if prompt_template_default is not None:
-        payload["prompt_template_default"] = str(prompt_template_default).strip() or None
-    # NOTE: prefer persisting these via settings groups (agent.prompt_templates_dir/skills_dir/tools_dir)
-    # rather than top-level snapshot fields which tend to freeze defaults. We still accept these on load
-    # for backward compatibility.
     ets = {str(x).strip().lower() for x in (enabled_toolsets or set()) if str(x).strip()}
     ets = {x for x in ets if x in plugin_toolsets}
     if ets:
@@ -93,13 +81,9 @@ def session_defaults_from_prefs(
     core_tools: AbstractSet[str],
     plugin_toolsets: dict,
     normalize_tool_name: Callable[[str], Optional[str]],
-    merge_prompt_templates: Callable[[Optional[dict]], dict],
-    load_skills_from_dir: Callable[[str], dict],
-    resolved_prompt_templates_dir: Callable[[Optional[dict]], str],
+    load_skills: Callable[[Optional[dict]], dict],
     resolved_skills_dir: Callable[[Optional[dict]], str],
     resolved_tools_dir: Callable[[Optional[dict]], str],
-    default_prompt_templates_dir: Callable[[], str],
-    default_skills_dir: Callable[[], str],
     load_plugin_toolsets: Callable[..., None],
     register_tool_aliases: Callable[[], None],
 ) -> dict:
@@ -110,8 +94,6 @@ def session_defaults_from_prefs(
         register_tool_aliases()
     except Exception:
         pass
-    _pt = default_prompt_templates_dir()
-    _sk = default_skills_dir()
     out = {
         "enabled_tools": set(core_tools),
         "enabled_toolsets": set(),
@@ -124,12 +106,9 @@ def session_defaults_from_prefs(
         "save_context_path": None,
         "system_prompt": None,
         "system_prompt_path": None,
-        "prompt_templates_dir": _pt,
-        "skills_dir": _sk,
+        "skills_dir": resolved_skills_dir(None),
         "tools_dir": resolved_tools_dir(prefs),
-        "prompt_templates": merge_prompt_templates(None),
-        "skills": load_skills_from_dir(resolved_skills_dir(None)),
-        "prompt_template_default": "coding",
+        "skills": load_skills(None),
     }
     if not prefs or not isinstance(prefs, dict):
         return out
@@ -196,12 +175,7 @@ def session_defaults_from_prefs(
         sp = prefs["system_prompt"]
         if sp.strip():
             out["system_prompt"] = sp
-    out["prompt_templates_dir"] = resolved_prompt_templates_dir(prefs)
     out["skills_dir"] = resolved_skills_dir(prefs)
-    out["prompt_templates"] = merge_prompt_templates(prefs)
-    out["skills"] = load_skills_from_dir(out["skills_dir"])
+    out["skills"] = load_skills(prefs)
     out["tools_dir"] = resolved_tools_dir(prefs)
-    ptd = prefs.get("prompt_template_default")
-    if isinstance(ptd, str) and ptd.strip():
-        out["prompt_template_default"] = ptd.strip()
     return out

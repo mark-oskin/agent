@@ -1,0 +1,9 @@
+{
+  "description": "Brainstorming: several distinct options, then a recommendation.",
+  "triggers": [
+    "brainstorm",
+    "ideas for",
+    "come up with"
+  ],
+  "prompt": "Brainstorming:\n- Give several options that really differ from each other, not variations of one idea.\n- For each option give one line on what it is and one line on its main cost or risk.\n- Include at least one unusual option.\n- Then recommend one, say why, and say what would change your choice."
+}

@@ -18,7 +18,7 @@ There is **no** `/help <topic>` router in the session: discovery is **`/help`** 
 | Try | What you get |
 |-----|----------------|
 | **`/set help`** | The settings commands with examples. **`/show all`** lists every setting with a one-line description. |
-| **`/tools`** · **`/prompt`** · **`/template`** (bare) | Usage for each. |
+| **`/tools`** · **`/prompt`** (bare) · **`/skill help`** | Usage for each. |
 | **`/mcp help`** | MCP servers: add/remove/list; **`/mcp status`** for tools, errors, and **`mcp_enabled`**. Stdio framing: default **Content-Length**; Python SDK servers use **`--framing ndjson`**. See [Configuration & environment](environment.md#mcp-model-context-protocol). |
 | **`/while help`** | Full `/while` grammar and judge semantics. |
 | **`/compact help`** | Percent / word targets for LLM compression. |
@@ -52,7 +52,7 @@ The printed list is intentionally short. These are still valid (see [REPL sessio
 
 - **`/mcp help`** — configure Model Context Protocol servers (`list`, `add`, `remove`, **`--framing ndjson`** for Python SDK stdio, …).
 - **`/show models`** (local Ollama models)
-- **`/skill`** …
+- **`/skill`**: see [Skills](skills.md)
 - **`/import FILE`** — injects file contents as the **next user turn** (different from **`/source`**, which runs lines as slash/input).
 
 ---

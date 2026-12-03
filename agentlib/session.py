@@ -93,6 +93,15 @@ class _LoadedReplExtension:
 _IMPORT_INSTRUCTION_ERROR = object()
 
 
+# Commands that no longer exist, and what replaced each.
+_REMOVED_COMMANDS = {
+    "/template": "/skill list, /skill use NAME, /set skill NAME",
+    "/use-skill": "/skill run NAME REQUEST",
+    "/use-skills": "/skill auto REQUEST",
+    "/reuse-skill": "/skill run NAME REQUEST",
+}
+
+
 @dataclass
 class SessionLineResult:
     output: str = ""
@@ -119,14 +128,10 @@ class AgentSession:
         reviewer_hosted_profile,
         reviewer_ollama_model: Optional[str],
         skills_map: dict,
-        prompt_templates: dict,
-        prompt_template_default: str,
-        prompt_templates_dir: str,
         skills_dir: str,
         tools_dir: str,
         system_prompt_override: Optional[str],
         system_prompt_path: Optional[str],
-        session_prompt_template: Optional[str],
         # injected helpers / callbacks (wired by AgentApp.build_session)
         agent_progress: Callable[[str], None],
         fetch_ollama_local_model_names: Callable[[], list[str]],
@@ -170,6 +175,8 @@ class AgentSession:
         python_host_command: Optional[Callable[[dict], dict]] = None,
         python_enqueue_line: Optional[Callable[[str, str], dict]] = None,
         host_app: Optional[object] = None,
+        session_skill: Optional[str] = None,
+        load_skills: Optional[Callable[[], dict]] = None,
         repl_completion_ollama_models: tuple[str, ...] = (),
     ):
         self.settings = settings
@@ -181,35 +188,26 @@ class AgentSession:
         self.enabled_toolsets = set(enabled_toolsets)
         # When False and agent.mcp_enabled, discovered mcp_* tools are merged into enabled_tools automatically.
         self.mcp_tools_opt_out = False
-        # When True, /set, /tools, /prompt, /template and /mcp cannot change prefs, session tool allowlists, or MCP wiring for this session.
+        # When True, /set, /tools, /prompt, /skill and /mcp cannot change prefs, session tool allowlists, or MCP wiring for this session.
         self.settings_locked = False
         self.primary_profile = primary_profile
         self.reviewer_hosted_profile = reviewer_hosted_profile
         self.reviewer_ollama_model = reviewer_ollama_model
         self.skills_map = skills_map if isinstance(skills_map, dict) else {}
-        self.prompt_templates = prompt_templates if isinstance(prompt_templates, dict) else {}
-        self.template_default = (prompt_template_default or "").strip() or "coding"
-        self.prompt_templates_dir = prompt_templates_dir
         self.skills_dir = skills_dir
         self.tools_dir = tools_dir
         self.session_system_prompt = system_prompt_override
         self.session_system_prompt_path = system_prompt_path
-        self.session_prompt_template = session_prompt_template
+        # The skill in use: None follows the ``skill`` setting, "" is none (/skill off).
+        self.session_skill: Optional[str] = session_skill
+        self._load_skills = load_skills
         # Persist system_prompt only when the user explicitly overrides/pins/loads it.
         self._system_prompt_explicit = bool(
             (isinstance(self.session_system_prompt_path, str) and self.session_system_prompt_path.strip())
             or (self.session_system_prompt is not None and str(self.session_system_prompt).strip())
         )
-        # If the prompt is coming from a selected/default prompt template, treat it as non-explicit.
-        if self.session_prompt_template and not (self.session_system_prompt_path or "").strip():
-            self._system_prompt_explicit = False
-
-        # Persist prompt templates/default only when explicitly changed in-session.
-        self._prompt_templates_explicit = False
-        self._prompt_template_default_explicit = False
 
         self.messages: list = []
-        self.last_reuse_skill_id: Optional[str] = None
         # Last normal (non-slash) user line and last structured model answer for /last_* .
         self.repl_last_user_query: Optional[str] = None
         self.repl_last_assistant_answer: Optional[str] = None
@@ -410,20 +408,13 @@ class AgentSession:
         self.session_save_path = None
         self.session_system_prompt = parent.session_system_prompt
         self.session_system_prompt_path = parent.session_system_prompt_path
-        self.session_prompt_template = parent.session_prompt_template
+        self.session_skill = parent.session_skill
+        self._load_skills = getattr(parent, "_load_skills", None)
         self._system_prompt_explicit = bool(getattr(parent, "_system_prompt_explicit", False))
-        self.template_default = parent.template_default
-        pt = parent.prompt_templates
-        self.prompt_templates = copy.deepcopy(pt) if isinstance(pt, dict) else {}
-        self._prompt_templates_explicit = bool(getattr(parent, "_prompt_templates_explicit", False))
-        self._prompt_template_default_explicit = bool(
-            getattr(parent, "_prompt_template_default_explicit", False)
-        )
         self.reviewer_hosted_profile = parent.reviewer_hosted_profile
         self.reviewer_ollama_model = parent.reviewer_ollama_model
         sm = parent.skills_map
         self.skills_map = copy.deepcopy(sm) if isinstance(sm, dict) else sm
-        self.last_reuse_skill_id = parent.last_reuse_skill_id
         self.session_cwd = parent.session_cwd
         self._rebind_session_fs_tools()
         self.repl_last_user_query = parent.repl_last_user_query
@@ -476,6 +467,30 @@ class AgentSession:
         from agentlib.tools import mcp_registry
 
         return {t for t in self.enabled_tools if mcp_registry.is_mcp_tool(t)}
+
+    def skill_in_use(self) -> Optional[str]:
+        """Name of the skill added to every request of this session, or ``None``."""
+        name = self.session_skill
+        if name is None:
+            name = self.settings.get_str(("agent", "skill"), "")
+        name = (name or "").strip()
+        if not name or name.lower() == "off" or name not in self.skills_map:
+            return None
+        return name
+
+    def system_prompt_for_turn(self) -> Optional[str]:
+        """The session's system prompt override with the skill in use added after it."""
+        from agentlib.prompts import system_prompt_with_skill
+
+        rec = self.skills_map.get(self.skill_in_use() or "") or {}
+        return system_prompt_with_skill(self.session_system_prompt, rec.get("prompt"))
+
+    def reload_skills(self) -> dict:
+        from agentlib.skills.loader import load_skills_from_dir
+
+        if self._load_skills is not None:
+            return self._load_skills()
+        return load_skills_from_dir(self.skills_dir)
 
     def _match_skill_for_turn(self, user_query: str) -> tuple[Optional[str], Optional[str]]:
         """Trigger-based skill match for normal turns; off unless ``agent.skill_auto_match_triggers``."""
@@ -744,7 +759,7 @@ class AgentSession:
         if arg.lower() in ("help", "-h", "--help"):
             sink_print_compat(
                 "/compact — ask the primary LLM to compress chat history, then replace messages "
-                "(same reset as /clear for skill reuse and /last snapshots).\n"
+                "(same reset as /clear for /last snapshots).\n"
                 "  /compact        target ~10% of current estimated token size\n"
                 "  /compact 25%    target ~25% of current estimated token size\n"
                 "  /compact 400    compressed summary at most 400 words\n"
@@ -811,7 +826,6 @@ class AgentSession:
             return SessionLineResult()
 
         self.messages.clear()
-        self.last_reuse_skill_id = None
         self.repl_last_user_query = None
         self.repl_last_assistant_answer = None
 
@@ -1304,7 +1318,11 @@ class AgentSession:
                 effective_tools=et_turn,
                 detail=d0,
             )
-        sprompt0 = (self.skills_map.get(sid0) or {}).get("prompt") if sid0 else None
+        sprompt0 = (
+            (self.skills_map.get(sid0) or {}).get("prompt")
+            if sid0 and sid0 != self.skill_in_use()
+            else None
+        )
         router_query = self._web_router_query(user_query, today_str, et_turn)
         web_required = bool(router_query)
         agent_system_message, turn_user = self._prepare_agent_turn_messages(
@@ -1316,7 +1334,7 @@ class AgentSession:
             reviewer_ollama_model=self.reviewer_ollama_model,
             reviewer_hosted_profile=self.reviewer_hosted_profile,
             enabled_tools=et_turn,
-            system_instruction_override=self.session_system_prompt,
+            system_instruction_override=self.system_prompt_for_turn(),
             skill_suffix=sprompt0,
             cwd=self.session_cwd,
         )
@@ -1374,17 +1392,8 @@ class AgentSession:
                 sink_emit({"type": "warning", "text": f"Warning: could not save context: {e}"})
         return bool(answered), final_answer
 
-    def _run_with_selected_skill(
-        self, req: str, sid: str, *, source: str, selection_rationale: str
-    ) -> None:
-        self.last_reuse_skill_id = sid
-        src = (source or "").strip().lower()
-        if src == "reuse":
-            self._agent_progress("/skill reuse: using stored skill; starting…")
-        elif src == "explicit":
-            self._agent_progress("/skill: explicit skill selected; starting…")
-        else:
-            self._agent_progress("/skill auto: skill selected; starting…")
+    def _run_with_selected_skill(self, req: str, sid: str, *, rationale: str = "") -> None:
+        """Answer one request with the skill ``sid``: its prompt, tool list and workflow."""
         et_turn0 = self._effective_enabled_tools_for_skill(
             frozenset(self.enabled_tools), self.skills_map, sid
         )
@@ -1395,31 +1404,19 @@ class AgentSession:
         )
         rec = self.skills_map.get(sid) or {}
         skill_prompt = (rec.get("prompt") or "").strip() if isinstance(rec, dict) else ""
-        if src == "reuse":
-            sink_print_compat(
-                f"/skill reuse: using skill {sid!r} (model skill selection skipped). "
-                f"{selection_rationale}".strip()
-            )
-        elif src == "explicit":
-            sink_print_compat(f"/skill: using skill {sid!r}. {selection_rationale}".strip())
-        else:
-            sink_print_compat(f"/skill auto selected {sid!r}. {selection_rationale}".strip())
+        if sid == self.skill_in_use():
+            # Already added to the system prompt for the whole session; do not send it twice.
+            skill_prompt = ""
+        sink_print_compat(f"Using skill {sid!r}. {rationale}".strip())
+        self._agent_progress(f"Skill {sid!r}: starting…")
         if self.verbose >= 1:
             self._print_skill_usage_verbose(
                 self.verbose,
-                source=f"skill_{src or 'auto'}",
+                source="skill_run",
                 skill_id=sid,
                 base_tools=self.enabled_tools,
                 effective_tools=et_turn,
-                detail=(
-                    "reuse: same skill id as last /skill auto|reuse|<id>"
-                    if src == "reuse"
-                    else (
-                        f"explicit skill id: {sid!r}"
-                        if src == "explicit"
-                        else f"model skill_id (not trigger): rationale={selection_rationale!r}"
-                    )
-                ),
+                detail=rationale or f"skill {sid!r}",
             )
         today_str = self._today_str()
         deliverable_wanted = self._user_wants_written_deliverable(req)
@@ -1433,7 +1430,7 @@ class AgentSession:
             primary_profile=self.primary_profile,
             _enabled_tools=et_turn,
             verbose=self.verbose,
-            _system_prompt_override=self.session_system_prompt,
+            _system_prompt_override=self.system_prompt_for_turn(),
         )
         if steps:
             wf = ((rec.get("workflow") or {}) if isinstance(rec, dict) else {}) or {}
@@ -1474,7 +1471,7 @@ class AgentSession:
                     reviewer_ollama_model=self.reviewer_ollama_model,
                     reviewer_hosted_profile=self.reviewer_hosted_profile,
                     enabled_tools=et_step,
-                    system_instruction_override=self.session_system_prompt,
+                    system_instruction_override=self.system_prompt_for_turn(),
                     skill_suffix=sprompt0,
                     cwd=self.session_cwd,
                 )
@@ -1542,7 +1539,7 @@ class AgentSession:
             reviewer_ollama_model=self.reviewer_ollama_model,
             reviewer_hosted_profile=self.reviewer_hosted_profile,
             enabled_tools=et_turn,
-            system_instruction_override=self.session_system_prompt,
+            system_instruction_override=self.system_prompt_for_turn(),
             skill_suffix=skill_prompt,
             cwd=self.session_cwd,
         )
@@ -1888,7 +1885,12 @@ class AgentSession:
         ext_res = self._try_dispatch_repl_extension(s)
         if ext_res is not None:
             return ext_res
-        sink_print_compat(f"Unknown command {s.split()[0]!r}. Try /help.")
+        word = s.split()[0]
+        gone = _REMOVED_COMMANDS.get(word.lower())
+        if gone:
+            sink_print_compat(f"{word} is gone. Use: {gone}")
+        else:
+            sink_print_compat(f"Unknown command {word!r}. Try /help.")
         return SessionLineResult()
 
     def _cmd_fork(self, s: str) -> SessionLineResult:
@@ -2442,160 +2444,6 @@ class AgentSession:
                 sink_print_compat(f"/while: reached --max {max_while} without judge returning 0 (exit).")
         except Exception as e:
             sink_print_compat(f"/while error: {e}")
-        return SessionLineResult()
-
-    def _cmd_skill(self, s: str) -> SessionLineResult:
-        try:
-            toks = shlex.split(s)
-        except ValueError as e:
-            sink_print_compat(f"/skill: {e}")
-            return SessionLineResult()
-        if len(toks) < 2 or toks[1].lower() in ("help", "-h", "--help"):
-            sink_print_compat(
-                "Usage:\n"
-                "  /skill list\n"
-                "  /skill auto <request>\n"
-                "  /skill reuse <request>\n"
-                "  /skill <skill-id> <request>\n"
-            )
-            return SessionLineResult()
-        sub = toks[1].strip()
-        if sub.lower() in ("list", "ls"):
-            if not self.skills_map:
-                sink_print_compat("(no skills loaded)")
-            else:
-                sink_print_compat("Skills:")
-                for sid in sorted(self.skills_map.keys()):
-                    rec = self.skills_map.get(sid) or {}
-                    desc = (rec.get("description") or "").strip() if isinstance(rec, dict) else ""
-                    sink_print_compat(f"- {sid}" + (f": {desc}" if desc else ""))
-            return SessionLineResult()
-        if sub.lower() == "auto":
-            req = " ".join(toks[2:]).strip()
-            if not req:
-                sink_print_compat("Usage: /skill auto <request>")
-                return SessionLineResult()
-            sid, why = self._ml_select_skill_id(
-                req, self.skills_map, primary_profile=self.primary_profile, verbose=self.verbose
-            )
-            if not sid:
-                sink_print_compat(f"/skill auto: no skill selected. {why}".strip())
-                return SessionLineResult()
-            self._run_with_selected_skill(req, sid, source="auto", selection_rationale=why)
-            return SessionLineResult()
-        if sub.lower() == "reuse":
-            req = " ".join(toks[2:]).strip()
-            if not req:
-                sink_print_compat("Usage: /skill reuse <request>")
-                return SessionLineResult()
-            if not self.last_reuse_skill_id:
-                sink_print_compat("/skill reuse: no stored skill. Run /skill auto <request> or /skill <id> <request> first.")
-                return SessionLineResult()
-            sid2 = self.last_reuse_skill_id
-            if sid2 not in self.skills_map:
-                sink_print_compat(
-                    f"/skill reuse: stored skill {sid2!r} is not in the current skill set. "
-                    "Run /skill auto again (check skills_dir / /save)."
-                )
-                self.last_reuse_skill_id = None
-                return SessionLineResult()
-            self._run_with_selected_skill(
-                req,
-                sid2,
-                source="reuse",
-                selection_rationale="Follow-up; model skill selector skipped; same id as last skill run.",
-            )
-            return SessionLineResult()
-        # explicit id
-        sid = sub
-        req = " ".join(toks[2:]).strip()
-        if not sid or not req:
-            sink_print_compat("Usage: /skill <skill> <request>")
-            return SessionLineResult()
-        if sid not in self.skills_map:
-            sink_print_compat(
-                f"/skill: unknown skill {sid!r}. "
-                "Run /save if you changed skills_dir, or check your skills directory."
-            )
-            return SessionLineResult()
-        self._run_with_selected_skill(req, sid, source="explicit", selection_rationale="Explicit skill id; model skill selector skipped.")
-        return SessionLineResult()
-
-    def _cmd_skill_backcompat(self, s: str) -> SessionLineResult:
-        low = s.lower()
-        if low.startswith("/use-skills"):
-            try:
-                toks = shlex.split(s)
-            except ValueError as e:
-                sink_print_compat(f"/use-skills: {e}")
-                return SessionLineResult()
-            if len(toks) < 2:
-                sink_print_compat("Usage: /use-skills <user request>")
-                return SessionLineResult()
-            req = " ".join(toks[1:]).strip()
-            if not req:
-                sink_print_compat("Usage: /use-skills <user request>")
-                return SessionLineResult()
-            sid, why = self._ml_select_skill_id(
-                req, self.skills_map, primary_profile=self.primary_profile, verbose=self.verbose
-            )
-            if not sid:
-                sink_print_compat(f"/use-skills: no skill selected. {why}".strip())
-                return SessionLineResult()
-            self._run_with_selected_skill(req, sid, source="auto", selection_rationale=why)
-            return SessionLineResult()
-        if low.startswith("/use-skill"):
-            try:
-                toks = shlex.split(s)
-            except ValueError as e:
-                sink_print_compat(f"/use-skill: {e}")
-                return SessionLineResult()
-            if len(toks) < 3:
-                sink_print_compat("Usage: /use-skill <skill> <user request>")
-                return SessionLineResult()
-            sid = toks[1].strip()
-            req = " ".join(toks[2:]).strip()
-            if not sid or not req:
-                sink_print_compat("Usage: /use-skill <skill> <user request>")
-                return SessionLineResult()
-            if sid not in self.skills_map:
-                sink_print_compat(
-                    f"/use-skill: unknown skill {sid!r}. "
-                    "Run /save if you changed skills_dir, or check your skills directory."
-                )
-                return SessionLineResult()
-            self._run_with_selected_skill(req, sid, source="explicit", selection_rationale="Explicit skill id; model skill selector skipped.")
-            return SessionLineResult()
-        if low.startswith("/reuse-skill"):
-            try:
-                toks = shlex.split(s)
-            except ValueError as e:
-                sink_print_compat(f"/reuse-skill: {e}")
-                return SessionLineResult()
-            if len(toks) < 2:
-                sink_print_compat("Usage: /reuse-skill <follow-up request (same skill as last /use-skills or /reuse-skill)>")
-                return SessionLineResult()
-            req = " ".join(toks[1:]).strip()
-            if not req:
-                sink_print_compat("Usage: /reuse-skill <follow-up request>")
-                return SessionLineResult()
-            if not self.last_reuse_skill_id:
-                sink_print_compat(
-                    "/reuse-skill: no stored skill. Run /use-skills <request> first, "
-                    "or use a normal line for trigger-based skills."
-                )
-                return SessionLineResult()
-            sid2 = self.last_reuse_skill_id
-            if sid2 not in self.skills_map:
-                sink_print_compat(
-                    f"/reuse-skill: stored skill {sid2!r} is not in the current skill set. "
-                    "Run /use-skills again (check skills_dir / /save)."
-                )
-                self.last_reuse_skill_id = None
-                return SessionLineResult()
-            self._run_with_selected_skill(req, sid2, source="reuse", selection_rationale="Follow-up; model skill selector skipped; same id as last skill run.")
-            return SessionLineResult()
-        sink_print_compat(f"Unknown command {s.split()[0]!r}. Try /help.")
         return SessionLineResult()
 
     def _context_load_path(self, path: str) -> SessionLineResult:

@@ -134,7 +134,7 @@ CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
         "(models available), /show (settings changed from default), /show NAME (one setting, e.g. /show thinking), /tools (tools and whether each is on), /help. "
         "Change a setting with /set NAME VALUE, e.g. /set thinking high or /set streaming off. "
         "In the multi-agent TUI, /fork NAME creates a new agent lane and /list shows the lanes. "
-        "It cannot run /quit, /while or /skill."
+        "It cannot run /quit, /while or /skill run."
     ),
 }
 
@@ -229,7 +229,7 @@ def format_settings_tools_list(enabled_tools: AbstractSet[str]) -> str:
         "(e.g. /tools enable web search)  or  -enable_tool shell"
     )
     lines.append(
-        "Note: /skill or the skill_auto_match_triggers setting may narrow tools per message; "
+        "Note: /skill run or the skill_auto_match_triggers setting may narrow tools per message; "
         "use /set verbose 1 to see the tools in effect for a turn."
     )
     return "\n".join(lines)

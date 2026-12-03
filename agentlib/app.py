@@ -33,7 +33,7 @@ from typing import AbstractSet, Callable, Optional
 
 import requests
 
-from agentlib import AgentSettings, agent_json, prefs, prompt_templates_io, prompts, routing, routing_followups
+from agentlib import AgentSettings, agent_json, prefs, prompts, routing, routing_followups
 from agentlib.coercion import coerce_verbose_level, scalar_to_int, scalar_to_str
 from agentlib.context.compaction import maybe_compact_context_window, summarize_conversation_for_context
 from agentlib.debug_llm_log import set_debug_llm_log_path
@@ -71,7 +71,7 @@ from agentlib.repl.loop import run_interactive_repl_loop
 from agentlib.repl.while_cmd import call_while_condition_judge, parse_while_repl_tokens
 from agentlib.runtime import ConversationTurnDeps, run_agent_conversation_turn
 from agentlib.sink import sink_emit
-from agentlib.skills.loader import load_skills_from_dir
+from agentlib.skills.loader import load_skills as load_skills_impl
 from agentlib.skills.planner import skill_plan_steps as skill_plan_steps_impl
 from agentlib.skills.selection import match_skill_detail, ml_select_skill_id as ml_select_skill_id_impl
 from agentlib.tools import builtins as tool_builtins
@@ -110,22 +110,11 @@ class AgentApp:
 
     # --- directories / defaults ---
 
-    def default_prompt_templates_dir(self) -> str:
-        return os.path.join(self.project_dir, "prompt_templates")
-
     def default_skills_dir(self) -> str:
         return os.path.join(self.project_dir, "skills")
 
     def default_tools_dir(self) -> str:
         return os.path.join(self.project_dir, "tools")
-
-    def resolved_prompt_templates_dir(self, prefs_obj: Optional[dict] = None) -> str:
-        if prefs_obj and isinstance(prefs_obj, dict) and (prefs_obj.get("prompt_templates_dir") or "").strip():
-            return os.path.abspath(os.path.expanduser(str(prefs_obj["prompt_templates_dir"]).strip()))
-        p = self.settings.get_str(("agent", "prompt_templates_dir"), "")
-        if p.strip():
-            return os.path.abspath(os.path.expanduser(p.strip()))
-        return self.default_prompt_templates_dir()
 
     def resolved_skills_dir(self, prefs_obj: Optional[dict] = None) -> str:
         if prefs_obj and isinstance(prefs_obj, dict) and (prefs_obj.get("skills_dir") or "").strip():
@@ -134,6 +123,16 @@ class AgentApp:
         if p.strip():
             return os.path.abspath(os.path.expanduser(p.strip()))
         return self.default_skills_dir()
+
+    def load_skills(self, prefs_obj: Optional[dict] = None) -> dict:
+        """The shipped skills plus the user's own (``skills_dir``)."""
+        return load_skills_impl(self.default_skills_dir(), self.resolved_skills_dir(prefs_obj))
+
+    def skill_prompt(self, skills_map: dict, name: Optional[str]) -> Optional[str]:
+        """Prompt text of the skill ``name``; ``None`` when there is no such skill."""
+        rec = skills_map.get((name or "").strip()) if isinstance(skills_map, dict) else None
+        text = (rec.get("prompt") or "").strip() if isinstance(rec, dict) else ""
+        return text or None
 
     def resolved_tools_dir(self, prefs_obj: Optional[dict] = None) -> str:
         if prefs_obj and isinstance(prefs_obj, dict) and (prefs_obj.get("tools_dir") or "").strip():
@@ -339,17 +338,9 @@ class AgentApp:
             core_tools=self.registry.core_tools,
             plugin_toolsets=self.registry.plugin_toolsets,
             normalize_tool_name=self.registry.normalize_tool_name,
-            merge_prompt_templates=lambda p: prompt_templates_io.merge_prompt_templates(
-                p,
-                resolved_prompt_templates_dir=self.resolved_prompt_templates_dir,
-                default_prompt_templates_dir=self.default_prompt_templates_dir,
-            ),
-            load_skills_from_dir=lambda p: load_skills_from_dir(p),
-            resolved_prompt_templates_dir=self.resolved_prompt_templates_dir,
+            load_skills=self.load_skills,
             resolved_skills_dir=self.resolved_skills_dir,
             resolved_tools_dir=self.resolved_tools_dir,
-            default_prompt_templates_dir=self.default_prompt_templates_dir,
-            default_skills_dir=self.default_skills_dir,
             load_plugin_toolsets=lambda tools_dir=None: self.registry.load_plugin_toolsets(tools_dir),
             register_tool_aliases=self.registry.register_aliases,
         )
@@ -1010,7 +1001,7 @@ class AgentApp:
             "  -h, --help, -?           Show this help.\n"
             "  --config PATH            Use PATH as the prefs JSON file (instead of ~/.agent.json).\n"
             "  --model NAME             Override the primary model (Ollama model tag or hosted model name).\n"
-            "  --prompt-template NAME   Select a prompt template (default: coding).\n"
+            "  --skill NAME             Start with this skill in use (default: the skill setting; off for none).\n"
             "  --verbose [0|1|2|3]      Verbosity (default comes from prefs). With no value sets 2.\n"
             "  --debug_log FILE         Append full LLM request payloads (same as verbose 3) to FILE only;\n"
             "                           does not add that dump to normal console/TUI output.\n"
@@ -1310,31 +1301,17 @@ class AgentApp:
             self.ensure_mcp()
         return raw_prefs, st
 
-    def resolve_session_prompt(
-        self,
-        st: dict,
-        templates: dict,
-        template_default: str,
-        *,
-        selected: Optional[str] = None,
-    ) -> tuple[Optional[str], Optional[str], Optional[str]]:
-        """Initial ``(system_prompt, system_prompt_path, prompt_template_name)`` for a new session.
+    def resolve_session_skill(self, st: dict, selected: Optional[str] = None) -> Optional[str]:
+        """The skill a new session starts with: ``None`` follows the ``skill`` setting.
 
-        An explicit prefs system prompt (text or path) wins. Otherwise the session starts on
-        ``selected`` (``--prompt-template``) or the default template. Used by the stdin REPL
-        and by embedded/TUI sessions so every front end starts from the same prompt.
+        ``selected`` is the ``--skill`` flag: a skill name, or ``off`` (returned as ``""``).
         """
-        system_prompt = st.get("system_prompt")
-        system_prompt_path = st.get("system_prompt_path")
-        if system_prompt is not None or system_prompt_path:
-            return system_prompt, system_prompt_path, None
-        for name in ((selected or "").strip(), (template_default or "").strip()):
-            if not name:
-                continue
-            resolved = prompts.resolve_prompt_template_text(name, templates)
-            if resolved:
-                return resolved, None, name
-        return None, None, None
+        name = (selected or "").strip()
+        if not name:
+            return None
+        if name.lower() == "off":
+            return ""
+        return name if name in (st.get("skills") or {}) else None
 
     def build_session(
         self,
@@ -1349,14 +1326,11 @@ class AgentApp:
         reviewer_hosted_profile,
         reviewer_ollama_model: Optional[str],
         skills_map: dict,
-        prompt_templates: dict,
-        prompt_template_default: str,
-        prompt_templates_dir: str,
         skills_dir: str,
         tools_dir: str,
         system_prompt_override: Optional[str],
         system_prompt_path: Optional[str],
-        session_prompt_template: Optional[str],
+        session_skill: Optional[str] = None,
         **wiring_overrides,
     ):
         """
@@ -1380,14 +1354,12 @@ class AgentApp:
             reviewer_hosted_profile=reviewer_hosted_profile,
             reviewer_ollama_model=reviewer_ollama_model,
             skills_map=skills_map,
-            prompt_templates=prompt_templates,
-            prompt_template_default=prompt_template_default,
-            prompt_templates_dir=prompt_templates_dir,
             skills_dir=skills_dir,
+            load_skills=self.load_skills,
             tools_dir=tools_dir,
             system_prompt_override=system_prompt_override,
             system_prompt_path=system_prompt_path,
-            session_prompt_template=session_prompt_template,
+            session_skill=session_skill,
             agent_progress=self.agent_progress,
             fetch_ollama_local_model_names=lambda: fetch_ollama_local_model_names_impl(
                 self.ollama_base_url(), http_get=requests.get, timeout=60
@@ -1453,23 +1425,11 @@ class AgentApp:
         cloud_ai: bool,
         save_context_path: Optional[str],
         enabled_tools: AbstractSet[str],
-        prompt_template_selected: Optional[str],
+        skill_selected: Optional[str] = None,
     ) -> None:
         """
         Multi-turn stdin loop when no query is given on the command line.
         """
-        templates = (
-            st.get("prompt_templates")
-            if isinstance(st.get("prompt_templates"), dict)
-            else prompt_templates_io.load_prompt_templates_from_dir(self.default_prompt_templates_dir())
-        )
-        template_default = (st.get("prompt_template_default") or "").strip() or "coding"
-        session_system_prompt, session_system_prompt_path, session_prompt_template = (
-            self.resolve_session_prompt(
-                st, templates, template_default, selected=prompt_template_selected
-            )
-        )
-
         session = self.build_session(
             verbose=verbose,
             second_opinion_enabled=second_opinion,
@@ -1481,14 +1441,11 @@ class AgentApp:
             reviewer_hosted_profile=st.get("reviewer_hosted_profile"),
             reviewer_ollama_model=st.get("reviewer_ollama_model"),
             skills_map=st.get("skills") if isinstance(st.get("skills"), dict) else {},
-            prompt_templates=templates,
-            prompt_template_default=template_default,
-            prompt_templates_dir=st.get("prompt_templates_dir") or self.resolved_prompt_templates_dir(),
             skills_dir=st.get("skills_dir") or self.resolved_skills_dir(),
             tools_dir=st.get("tools_dir") or self.resolved_tools_dir(),
-            system_prompt_override=session_system_prompt,
-            system_prompt_path=session_system_prompt_path,
-            session_prompt_template=session_prompt_template,
+            system_prompt_override=st.get("system_prompt"),
+            system_prompt_path=st.get("system_prompt_path"),
+            session_skill=self.resolve_session_skill(st, skill_selected),
         )
         session.seed_mcp_tools_if_connected()
         if sys.stdin.isatty():
@@ -1580,7 +1537,7 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
     save_context_path = parsed.save_context_path
     enabled_tools = set(parsed.enabled_tools)
     primary_profile = parsed.primary_profile
-    prompt_template_selected = parsed.prompt_template_selected
+    skill_selected = parsed.skill_selected
     query_parts = list(parsed.query_parts)
 
     # One-shot scripting mode: when stdout is redirected, default to quiet unless explicitly overridden.
@@ -1602,7 +1559,7 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
             cloud_ai=cloud_ai_enabled,
             save_context_path=save_context_path,
             enabled_tools=frozenset(enabled_tools),
-            prompt_template_selected=prompt_template_selected,
+            skill_selected=skill_selected,
         )
         return
 
@@ -1612,24 +1569,14 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
     deliverable_wanted = user_wants_written_deliverable(user_query)
     sys_prompt_override = st.get("system_prompt")
 
-    prompt_templates = (
-        st.get("prompt_templates")
-        if isinstance(st.get("prompt_templates"), dict)
-        else prompt_templates_io.load_prompt_templates_from_dir(app0.default_prompt_templates_dir())
-    )
-    prompt_template_default = (st.get("prompt_template_default") or "coding").strip()
-    if sys_prompt_override is None:
-        chosen = (prompt_template_selected or prompt_template_default or "").strip()
-        if chosen:
-            resolved = prompts.resolve_prompt_template_text(chosen, prompt_templates)
-            if resolved:
-                sys_prompt_override = resolved
-            else:
-                print(
-                    f"Error: unknown or invalid prompt template {chosen!r}.",
-                    file=sys.stderr,
-                )
-                return
+    skills_map = st.get("skills") if isinstance(st.get("skills"), dict) else {}
+    chosen = (skill_selected or app0.settings.get_str(("agent", "skill"), "")).strip()
+    if chosen and chosen.lower() != "off":
+        skill_text = app0.skill_prompt(skills_map, chosen)
+        if skill_text is None and skill_selected:
+            print(f"Error: no skill named {chosen!r}.", file=sys.stderr)
+            return
+        sys_prompt_override = prompts.system_prompt_with_skill(sys_prompt_override, skill_text)
 
     agent_system = app0.build_agent_system_message(
         today_str=today_str,

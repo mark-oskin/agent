@@ -1,5 +1,5 @@
 {
-  "description": "Apple platforms: Swift, Xcode projects, iOS/iPadOS/macOS targets, signing, and simulator/device workflows at an engineering level.",
+  "description": "Apple platforms: Swift, Xcode projects, builds and signing.",
   "triggers": [
     "swift",
     "xcode",

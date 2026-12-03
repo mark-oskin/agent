@@ -1,13 +1,11 @@
 {
-  "description": "Docker: Dockerfiles, Compose, run/debug in containers, multi-stage builds, image hygiene.",
+  "description": "Docker: Dockerfiles, Compose files and container debugging.",
   "triggers": [
     "docker",
     "dockerfile",
     "docker compose",
     "compose file",
     "container image",
-    "kubernetes",
-    "k8s",
     "oci image"
   ],
   "prompt": "Docker work:\n- Read the existing Dockerfile and compose files before changing anything.\n- Pin base image versions. Use a multi-stage build when there is a compile or asset step. Run as a non-root user when the app allows.\n- Keep the build context small with a .dockerignore (.git, virtual environments, secrets, large artifacts).\n- Never copy secrets into an image; pass them at run time or as build secrets.\n- In compose files, name services clearly and add healthchecks where start order matters.\n- After a change, give one command that proves it works (a build, or one container run).",

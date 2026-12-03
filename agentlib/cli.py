@@ -50,7 +50,7 @@ class CliParseResult:
     primary_profile: Any
     reviewer_hosted_profile: Any
     reviewer_ollama_model: Optional[str]
-    prompt_template_selected: Optional[str]
+    skill_selected: Optional[str]
     query_parts: List[str]
     help_requested: bool = False
 
@@ -78,7 +78,7 @@ def parse_main_argv(
     cloud_ai_flag_set = False
     query_parts: List[str] = []
     load_context_path: Optional[str] = None
-    prompt_template_selected: Optional[str] = None
+    skill_selected: Optional[str] = None
     debug_llm_log_path: Optional[str] = None
 
     def stop_with_error(msg: str) -> CliParseResult:
@@ -99,7 +99,7 @@ def parse_main_argv(
             primary_profile=primary_profile,
             reviewer_hosted_profile=reviewer_hosted_profile,
             reviewer_ollama_model=reviewer_ollama_model,
-            prompt_template_selected=prompt_template_selected,
+            skill_selected=skill_selected,
             query_parts=query_parts,
             help_requested=True,
         )
@@ -124,7 +124,7 @@ def parse_main_argv(
                 primary_profile=primary_profile,
                 reviewer_hosted_profile=reviewer_hosted_profile,
                 reviewer_ollama_model=reviewer_ollama_model,
-                prompt_template_selected=prompt_template_selected,
+                skill_selected=skill_selected,
                 query_parts=query_parts,
                 help_requested=True,
             )
@@ -178,7 +178,7 @@ def parse_main_argv(
                 primary_profile=primary_profile,
                 reviewer_hosted_profile=reviewer_hosted_profile,
                 reviewer_ollama_model=reviewer_ollama_model,
-                prompt_template_selected=prompt_template_selected,
+                skill_selected=skill_selected,
                 query_parts=query_parts,
                 help_requested=True,
             )
@@ -213,10 +213,10 @@ def parse_main_argv(
             save_context_path = str(argv[i + 1])
             i += 2
             continue
-        if a in ("--prompt-template", "--prompt_template"):
+        if a == "--skill":
             if i + 1 >= len(argv):
-                return stop_with_error("Error: --prompt-template requires a template name.")
-            prompt_template_selected = str(argv[i + 1]).strip()
+                return stop_with_error("Error: --skill requires a skill name (or off).")
+            skill_selected = str(argv[i + 1]).strip()
             i += 2
             continue
         if fa == "debug-log" or fa.startswith("debug-log="):
@@ -249,7 +249,7 @@ def parse_main_argv(
         primary_profile=primary_profile,
         reviewer_hosted_profile=reviewer_hosted_profile,
         reviewer_ollama_model=reviewer_ollama_model,
-        prompt_template_selected=prompt_template_selected,
+        skill_selected=skill_selected,
         query_parts=query_parts,
         help_requested=False,
     )

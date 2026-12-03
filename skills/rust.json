@@ -1,5 +1,5 @@
 {
-  "description": "Rust: application and library development with Cargo, idiomatic ownership/async patterns, and solid testing and lints.",
+  "description": "Rust: Cargo, error handling, tests and clippy.",
   "triggers": [
     "rust",
     "cargo",

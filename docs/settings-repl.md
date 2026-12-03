@@ -1,6 +1,6 @@
 ---
 title: Settings in the REPL (/set, /show, /reset)
-description: One grammar for every setting, plus /save, /lock, /tools, /prompt and /template.
+description: One grammar for every setting, plus /save, /lock, /tools and /prompt.
 ---
 
 # Settings
@@ -8,7 +8,7 @@ description: One grammar for every setting, plus /save, /lock, /tools, /prompt a
 Three rules cover every settings command.
 
 1. **A setting is a name with a value.** `/set NAME VALUE` changes it, `/show NAME` prints it, `/reset NAME` puts it back to its default.
-2. **A collection of named things is a noun command with the verb second:** `/tools enable web`, `/template use concise`, `/mcp add …`.
+2. **A collection of named things is a noun command with the verb second:** `/tools enable web`, `/skill use concise`, `/mcp add …`.
 3. **An action is its own command:** `/save`, `/lock`.
 
 Every setting has one name and every command one spelling. Changes last for the current run of the agent until you **`/save`** them to the prefs file (`~/.agent.json`, or the file given with `--config`).
@@ -61,6 +61,7 @@ The model can run these commands itself through the **`session_command`** tool: 
 | **`verbose`** | `0` to `3` | Diagnostic output level. |
 | **`tool_call_mode`** | `native`, `json` | How tools are called: the Ollama tools API, or JSON in the reply. |
 | **`web_verification`** | `on`, `off` | Check before each answer whether it needs the web, and hold it until a page has been read. Costs 2–3 extra model calls per request. |
+| **`skill`** | a skill name, `off` | The skill sessions start with: see [Skills](skills.md). |
 | **`max_agent_steps`** | number | Most model calls in one request. |
 | **`max_ask_user`** | number | Most questions the model may ask you per request (`0`: no limit). To stop questions entirely: `/tools disable ask_user`. |
 | **`context_manager`** | `on`, `off` | Summarise older messages when the conversation nears the context window. Tuned by `context_tokens`, `context_trigger`, `context_target`, `context_keep_tail`. |
@@ -106,18 +107,7 @@ See [Core tools](core-tools.md) and [Plugin toolsets](plugin-toolsets.md).
 | **`/prompt pin`** | Freeze the prompt in effect as this session's prompt. |
 | **`/prompt reset`** | Back to the built-in prompt. |
 
-## `/template`
-
-Prompt templates are named prompts kept as JSON files in the templates directory (`prompt_templates_dir`). An **overlay** template (the default kind) is added after the built-in prompt; a **full** template replaces it. In your own text, `{{default_prompt}}` expands to the built-in prompt for the tool-call mode in use.
-
-| Command | What it does |
-|---|---|
-| **`/template list`** | The templates, marking the one in use and the default. |
-| **`/template show`** | The template in use. |
-| **`/template use NAME`** | Use a template for this session. |
-| **`/template default NAME`** | Make a template the default. |
-| **`/template set NAME TEXT`** | Create or replace a template. |
-| **`/template delete NAME`** | Delete a template you created (shipped template files are left alone). |
+In your own prompt text, `{{default_prompt}}` expands to the built-in prompt for the tool-call mode in use. The skill in use is added after the prompt: see [Skills](skills.md).
 
 ---
 
@@ -143,6 +133,7 @@ A bare setting name lives under `agent`; `ollama.host` lives under `ollama`; an 
 - [REPL help (`/help`)](help-repl.md)
 - [Configuration & environment](environment.md)
 - [Extension settings](extension-settings.md)
+- [Skills](skills.md) (`/skill`)
 - [MCP](mcp.md) (`/mcp`)
 - [session_command](session-command.md) · [Core tools](core-tools.md) · [Plugin toolsets](plugin-toolsets.md)
 - Implementation: `agentlib/settings.py` (the settings and their descriptions) and `agentlib/settings_commands.py` (the commands)

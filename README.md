@@ -13,7 +13,7 @@ It can run as:
 - **Core tools** cover web (DuckDuckGo search, fetch HTML), the filesystem, `git`, shell commands, and in-process Python.
 - **Web verification is opt-in.** By default the model decides when to search. `/set web_verification on` adds a router check on every request and holds answers until a page has been fetched — better grounding for current events, at 2–3 extra model calls per turn.
 - **Plugin toolsets** add optional tools from a `tools/` directory, gated by your settings and per-request routing.
-- **Skills** (JSON in `skills/`) specialize behavior with extra prompt text, optional **multi-step workflows**, and a tighter **tool allowlist** when a skill matches.
+- **Skills** (JSON in `skills/`) are named instructions for a kind of work. Keep one on for a session (`/skill use concise`) or apply one to a single request (`/skill run git …`), where it can also plan and run a **multi-step workflow**.
 - A **context window** helper can summarize older turns when the transcript grows; settings live in `~/.agent.json` and the REPL.
 - **`agent_knowledge.txt`** (repo root) is optional reading for **LLMs** writing Python that **drives this agent** from `/call_python` (`ai()`, `session`, batching and bridge patterns like `foreach_line.py` / `telegram_channel_ai.py`).
 
@@ -90,7 +90,7 @@ When this package is published to an index, you will also be able to run `uv too
 | `--enable-tool <id>` / `--disable-tool <id>` | Toggle tools for this run (repeatable) |
 | `--verbose` [0\|1\|2\|3] | `0` default; `1` logs tool use; `2` also streams raw model JSON (local Ollama); `3` also prints the full prompts sent to the model. Bare `--verbose` means `2` |
 | `--debug_log <file>` | Append full LLM request payloads to a file instead of the console |
-| `--prompt-template <name>` | Use a named prompt template for this run |
+| `--skill <name>` | Start with this skill in use (`off` for none) |
 | `--load-context <file>` | Load session JSON; **requires** a question on the same command line |
 | `--save-context <file>` | After the run, write the context bundle to this file |
 | `--second-opinion` | Honor second-opinion when the model asks (see prefs) |
@@ -134,7 +134,7 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 - **Default file:** `~/.agent.json` (a setting name the agent does not know is reported at startup and ignored).
 - **Override path:** `--config ./path/to/agent.json`
 - In the **REPL**, **`/show`** lists the settings you have changed (**`/show all`** lists every one), **`/set NAME VALUE`** changes one, **`/reset NAME`** puts it back, and **`/save`** writes the file.
-- Tools, the system prompt and prompt templates have their own commands: **`/tools`**, **`/prompt`**, **`/template`**. The full list is in **[docs/settings-repl.md](docs/settings-repl.md)**. Prefs vs env vars: **[docs/environment.md](docs/environment.md)**.
+- Tools, the system prompt and skills have their own commands: **`/tools`**, **`/prompt`**, **`/skill`**. The full list is in **[docs/settings-repl.md](docs/settings-repl.md)**. Prefs vs env vars: **[docs/environment.md](docs/environment.md)**.
 
 ## Interactive REPL (important commands)
 
@@ -146,20 +146,19 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/context …` · `/load_context` · `/save_context` | Load/save transcript JSON; **`/context start_log`** enables per-turn auto-save to a file — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/source FILE` | Run each non-empty line of a UTF-8 file as a REPL line (batch setup) — **[docs/repl-session.md](docs/repl-session.md)** |
 | `/quit` | Exit |
-| `/clear` | Clear in-memory messages (and the stored skill for `/skill reuse`) |
+| `/clear` | Clear in-memory messages |
 | `/compact` | Optional target **N%** (e.g. `25%`) or **word count** (e.g. `400`); default **10%** of current estimated tokens. Asks the primary LLM to compress the transcript, then replaces all messages with that summary (same scratch reset as `/clear`). |
 | `/show models` | List local Ollama models (`/api/tags`) |
 | `/usage` · `/tokens` | Show last Ollama prompt/completion usage from `/api/chat` (same command; **`/tokens`** is an alias) |
 | `/show model` | The model that answers (Ollama or hosted) |
 | `/show reviewer` | The **second-opinion** model, or `off` |
 | `/while [--max N] 'condition' do 'prompt' [, 'prompt' …]` | Same idea as **`while (condition) { … }`**: judge **1** = condition **true** (stay in loop), **0** = **false** (exit). After each **true** check, runs every **comma-separated** body prompt as its own REPL turn (step 1/N …), then re-checks. Capped by **--max** (default 50). See **`/while help`** and **[docs/while-repl.md](docs/while-repl.md)**. |
-| `/skill list` | List available skills (ids) from the current `skills_dir`. |
-| `/skill <skill> <request>` | Run a **specific** skill id (must exist in `skills_dir`); no model selection is performed. |
-| `/skill auto <request>` | Ask the model to pick a skill, then run it (may be multi-step). |
-| `/skill reuse <request>` | Follow-up using the same skill as the last `/skill` command (no re-selection). |
+| `/skill list` · `/skill show [NAME]` | The skills, marking the one in use · one skill in full |
+| `/skill use NAME` · `/skill off` | Use a skill for the rest of the session · use none |
+| `/skill run NAME REQUEST` · `/skill auto REQUEST` | Answer one request with a skill (the model picks it with `auto`), running its workflow |
 | `/set NAME VALUE` · `/show [NAME\|all]` · `/reset NAME` | Change, print or reset a setting (model, thinking, streaming, limits, …) |
 | `/save` · `/lock` | Write settings to the prefs file · freeze settings for this session |
-| `/tools` · `/prompt` · `/template` | Tools and toolsets · system prompt · prompt templates |
+| `/tools` · `/prompt` | Tools and toolsets · system prompt |
 | `/clipboard copy` · `/clipboard copy all` · `/clipboard paste` | Clipboard: last answer, full session JSON, or load clipboard **into your next input** without auto-running (**paste** echoes in the stdin REPL; **`agent_tui`** puts text in the prompt box) |
 
 **Tab completion:** In the CLI REPL and TUI prompt, **Tab** completes slash commands and common subcommands from one registry. **`/set model`** and **`/show model`** complete against local Ollama model names probed at startup. When several choices match and the prefix cannot extend, the CLI (readline) or TUI (transcript) lists the options.
@@ -265,27 +264,14 @@ Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `
 
 ## Skills
 
-Skills are **JSON files** (one file per skill) under **`skills/`** by default. Override the directory with the **`skills_dir`** preference (`/set skills_dir …` and `/save`; see **[docs/environment.md](docs/environment.md)**).
+A skill is a named set of instructions for one kind of work, kept as a small JSON file with a `description` and a `prompt`. 27 are shipped, from ways of working (`coding`, `concise`, `code_review`, `debugging`) to subject areas (`python`, `git`, `docker`, `rust`).
 
-A typical skill object includes:
+- **For a session:** `/skill use NAME` adds the skill's prompt to every request; `/skill off` stops. New sessions start with the skill named by the `skill` setting (default `coding`; `/set skill off` for none, `--skill NAME` for one run).
+- **For one request:** `/skill run NAME REQUEST`, or `/skill auto REQUEST` to let the model choose. A skill with a `workflow` first plans steps and then runs them one at a time.
+- **Your own:** put JSON files in a directory, `/set skills_dir PATH`, `/save`, `/skill reload`. They are added to the shipped skills.
+- **Trigger matching** (off by default): `/set skill_auto_match_triggers on` applies a skill to an ordinary message that contains one of its trigger phrases.
 
-| Field | Purpose |
-|-------|---------|
-| `description` | Human-readable summary |
-| `triggers` | Words/phrases; used to **match** the user’s message when trigger auto-match is enabled (see below). Matching is by substring, so prefer specific phrases (`unit test`) over common single words (`test`). |
-| `tools` (optional) | Subset of tool **ids** the skill allows when active. Omit it to keep all of the session's tools; the bundled skills do. |
-| `prompt` | Extra system-style instructions injected when the skill runs |
-| `workflow` (optional) | `max_steps`, `planner_prompt`, `step_prompt` for a **multi-step** run |
-
-**REPL flow:**
-
-- `/skill auto <request>` — asks the model to **pick** a skill, then runs the skill pipeline (including optional multi-step plans).
-- `/skill <skill> <request>` — runs a specific skill id (no selection).
-- `/skill reuse <request>` — reuses the **last** selected skill id without re-running selection (good for follow-ups).
-
-Optional **trigger auto-match** on normal REPL turns: `/set skill_auto_match_triggers on` then `/save` (default **false**). When off, skills run only via `/skill …` commands.
-
-**Persisting** prompt templates, skills directory, and other session fields: `/save` writes `~/.agent.json` (or your `--config` file).
+Skills replace the earlier prompt templates. Full guide: **[docs/skills.md](docs/skills.md)**.
 
 ## Ollama “thinking” (optional)
 

@@ -1,5 +1,5 @@
 """The settings commands: ``/set``, ``/show``, ``/reset``, ``/save``, ``/lock``, ``/tools``,
-``/prompt`` and ``/template``.
+and ``/prompt``.
 
 Three rules shape them:
 
@@ -67,7 +67,7 @@ _OLD_SET_FORMS = {
     "openai": "/set openai.NAME VALUE, /show openai",
     "tools": "/tools",
     "system_prompt": "/prompt",
-    "prompt_template": "/template",
+    "prompt_template": "/skill",
     "context": "/set context_manager on|off, /set context_tokens N (see /show all)",
     "primary": "/set model hosted URL MODEL [API_KEY], /set options.NAME VALUE",
     "second_opinion": "/set reviewer off|on|NAME",
@@ -83,7 +83,7 @@ SET_USAGE = (
     "  /reset NAME         put a setting back to its default\n"
     "  /save [full]        write the settings to the prefs file\n"
     "  /lock               freeze settings for the rest of this session\n"
-    "Related: /tools, /prompt, /template, /mcp\n"
+    "Related: /tools, /prompt, /skill, /mcp\n"
     "Examples:\n"
     "  /set model qwen3:8b\n"
     "  /set streaming off\n"
@@ -379,6 +379,12 @@ def cmd_set(session: "AgentSession", line: str) -> "SessionLineResult":
             session.primary_profile.request_options[key] = parse_request_option_scalar_value(text)
         elif resolve_setting_name(name) is not None:
             path = resolve_setting_name(name)
+            if name == "skill":
+                from agentlib.skill_commands import validate_skill_setting
+
+                problem = validate_skill_setting(session, text)
+                if problem:
+                    return _out(problem)
             session._settings_set(path, session.settings.set_from_text(name, text))
         else:
             ext_id, key = _extension_key(session, name)
@@ -456,10 +462,6 @@ def cmd_save(session: "AgentSession", line: str) -> "SessionLineResult":
             ),
             system_prompt_path_override=(
                 session.session_system_prompt_path if session._system_prompt_explicit else None
-            ),
-            prompt_templates=session.prompt_templates if session._prompt_templates_explicit else None,
-            prompt_template_default=(
-                session.template_default if session._prompt_template_default_explicit else None
             ),
             verbose_level=session.verbose,
             full_snapshot=bool(args),
@@ -597,7 +599,7 @@ def _effective_prompt(session: "AgentSession", *, for_show: bool = False) -> str
             or (session.cloud_ai_enabled and session.settings.get_str(("openai", "api_key"), "").strip())
         )
     return agent_prompts.effective_system_instruction_text_for_tools(
-        session.session_system_prompt,
+        session.system_prompt_for_turn(),
         frozenset(session.enabled_tools),
         tool_call_mode=session.settings.get_str(("agent", "tool_call_mode"), DEFAULT_TOOL_CALL_MODE),
         primary_profile=session.primary_profile,
@@ -608,7 +610,6 @@ def _effective_prompt(session: "AgentSession", *, for_show: bool = False) -> str
 def _use_prompt(session: "AgentSession", text: Optional[str], path: Optional[str] = None) -> None:
     session.session_system_prompt = text
     session.session_system_prompt_path = path
-    session.session_prompt_template = None
     session._system_prompt_explicit = text is not None
 
 
@@ -626,6 +627,9 @@ def cmd_prompt(session: "AgentSession", line: str) -> "SessionLineResult":
             source = "set for this session"
         else:
             source = "built-in"
+        skill = session.skill_in_use()
+        if skill:
+            source += f", with skill {skill!r}"
         return _out(f"System prompt ({len(body)} chars, {source}):\n{body}")
     if verb not in ("set", "file", "save", "pin", "reset"):
         return _out(_PROMPT_USAGE)
@@ -635,6 +639,8 @@ def cmd_prompt(session: "AgentSession", line: str) -> "SessionLineResult":
     if verb == "pin" and not rest:
         body = _effective_prompt(session)
         _use_prompt(session, body)
+        # The pinned text already contains the skill in use; do not add it a second time.
+        session.session_skill = ""
         return _out(f"System prompt pinned ({len(body)} chars).  {SAVE_HINT}")
     if verb == "reset" and not rest:
         _use_prompt(session, None)
@@ -666,81 +672,3 @@ def cmd_prompt(session: "AgentSession", line: str) -> "SessionLineResult":
             return _out(f"/prompt save: {e}")
         return _out(f"Wrote the system prompt ({len(body)} chars) to {path!r}.")
     return _out(_PROMPT_USAGE)
-
-
-# --- /template -----------------------------------------------------------------------------
-
-_TEMPLATE_USAGE = (
-    "Usage:\n"
-    "  /template list             the prompt templates\n"
-    "  /template show             the template in use\n"
-    "  /template use NAME         use a template for this session\n"
-    "  /template default NAME     make a template the default\n"
-    "  /template set NAME TEXT    create or replace a template\n"
-    "  /template delete NAME      delete a template you created"
-)
-
-
-def cmd_template(session: "AgentSession", line: str) -> "SessionLineResult":
-    toks, err = _split(session, line, "/template")
-    if err:
-        return err
-    verb = toks[1].lower() if len(toks) > 1 else ""
-    name = toks[2].strip() if len(toks) > 2 else ""
-    templates = session.prompt_templates
-    if verb == "list" and not name:
-        rows = []
-        for nm in sorted(templates):
-            obj = templates.get(nm) or {}
-            desc = str(obj.get("description") or "").strip() if isinstance(obj, dict) else ""
-            mark = " (in use)" if session.session_prompt_template == nm else (
-                " (default)" if session.template_default == nm else ""
-            )
-            rows.append(f"- {nm}{mark}" + (f": {desc}" if desc else ""))
-        return _out("\n".join(rows) or "(no prompt templates)")
-    if verb == "show" and not name:
-        active = session.session_prompt_template or session.template_default
-        body = agent_prompts.resolve_prompt_template_text(active, templates) or ""
-        return _out(f"Template in use: {active!r} ({len(body)} chars):\n{body}")
-    if verb not in ("use", "default", "set", "delete") or not name:
-        return _out(_TEMPLATE_USAGE)
-    blocked = _locked(session)
-    if blocked:
-        return blocked
-    if verb == "set":
-        text = " ".join(toks[3:]).strip()
-        if not text:
-            return _out("Usage: /template set NAME TEXT")
-        old = templates.get(name) or {}
-        desc = str(old.get("description") or "") if isinstance(old, dict) else ""
-        templates[name] = {"kind": "overlay", "description": desc, "text": text}
-        session._prompt_templates_explicit = True
-        return _out(f"Template {name!r} saved for this session.  {SAVE_HINT}")
-    if len(toks) != 3:
-        return _out(_TEMPLATE_USAGE)
-    if name not in templates:
-        return _out(f"No template named {name!r}. /template list shows them.")
-    if verb == "use":
-        text = agent_prompts.resolve_prompt_template_text(name, templates)
-        if not text:
-            return _out(f"Template {name!r} has no text.")
-        session.session_system_prompt = text
-        session.session_system_prompt_path = None
-        session.session_prompt_template = name
-        # Choosing a template is not a prompt override: /save must not store its text as one.
-        session._system_prompt_explicit = False
-        return _out(f"Using template {name!r} for this session.")
-    if verb == "default":
-        session.template_default = name
-        session._prompt_template_default_explicit = True
-        return _out(f"Default template is now {name!r}.  {SAVE_HINT}")
-    if os.path.isfile(os.path.join(session.prompt_templates_dir, f"{name}.json")):
-        return _out(
-            f"Template {name!r} is a file in {session.prompt_templates_dir!r} and is not deleted here. "
-            "Override it with /template set, or remove the file."
-        )
-    templates.pop(name, None)
-    if session.session_prompt_template == name:
-        session.session_prompt_template = None
-    session._prompt_templates_explicit = True
-    return _out(f"Deleted template {name!r}.  {SAVE_HINT}")

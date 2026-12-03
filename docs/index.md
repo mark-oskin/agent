@@ -18,7 +18,8 @@ These pages complement [README.md](../README.md) with deeper, website-style guid
 | [Code extension (`/code`)](code-extension.md) | `/load extensions/code.py`: make a change, run the tests, fix failures until they pass |
 | [`/while` loop](while-repl.md) | Model-judged condition loop, `--max`, comma-separated body prompts |
 | [Extension settings](extension-settings.md) | Settings that extensions add (e.g. `code_pipeline.fix_attempts_max`) and how an extension declares them |
-| [Settings (`/set`, `/show`)](settings-repl.md) | The settings commands: `/set`, `/show`, `/reset`, `/save`, `/lock`, `/tools`, `/prompt`, `/template` |
+| [Settings (`/set`, `/show`)](settings-repl.md) | The settings commands: `/set`, `/show`, `/reset`, `/save`, `/lock`, `/tools`, `/prompt` |
+| [Skills (`/skill`)](skills.md) | Named instructions for a kind of work: use one for a session or a single request, and write your own |
 | [session_command](session-command.md) | Native tool: model runs REPL slash commands and reads captured output |
 | [REPL help (`/help`)](help-repl.md) | Built-in listing, extension lines, `<command> help` pattern, Tab completion |
 | [MCP (Model Context Protocol)](mcp.md) | External tools via **`/mcp`**; stdio vs HTTP; **`--framing ndjson`** for Python SDK servers |

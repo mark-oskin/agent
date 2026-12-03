@@ -116,7 +116,7 @@ def test_visible_command_names_include_aliases(monkeypatch):
     _app, session = build_test_session(monkeypatch, verbose=0)
     names = iter_visible_command_names(session)
     assert "/tokens" in names
-    assert {"/set", "/show", "/reset", "/save", "/lock", "/tools", "/prompt", "/template"} <= set(names)
+    assert {"/set", "/show", "/reset", "/save", "/lock", "/tools", "/prompt", "/skill"} <= set(names)
     assert "/settings" not in names
 
 

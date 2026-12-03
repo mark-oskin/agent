@@ -1,0 +1,12 @@
+{
+  "description": "Data analysis: inspect the data, compute with code, state assumptions.",
+  "triggers": [
+    "data analysis",
+    "analyze this data",
+    "analyse this data",
+    "dataset",
+    "csv file",
+    "pandas"
+  ],
+  "prompt": "Data analysis:\n- Look at the data before analysing it: columns, types, row count, missing values and units.\n- Compute with code (a script or the call_python tool), never by estimating.\n- State each assumption you make, such as how you treated missing or duplicate rows.\n- Check the result against a rough expectation and against a few rows worked by hand.\n- Report the numbers, the steps that produced them so the user can repeat them, and what the data cannot tell."
+}

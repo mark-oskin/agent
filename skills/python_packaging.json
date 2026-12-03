@@ -1,5 +1,5 @@
 {
-  "description": "Python packaging: pyproject.toml, src-layout packages, and runnable CLIs.",
+  "description": "Python packaging: pyproject.toml, src layout and entry points.",
   "triggers": [
     "pyproject",
     "python packaging",

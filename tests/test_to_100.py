@@ -270,13 +270,9 @@ def test_agent_prefs_roundtrip(tmp_path, monkeypatch):
         core_tools=app.registry.core_tools,
         plugin_toolsets=app.registry.plugin_toolsets,
         normalize_tool_name=app.registry.normalize_tool_name,
-        merge_prompt_templates=lambda p: p,
-        load_skills_from_dir=lambda p: {},
-        resolved_prompt_templates_dir=lambda _p=None: "",
+        load_skills=lambda _p=None: {},
         resolved_skills_dir=lambda _p=None: "",
         resolved_tools_dir=lambda _p=None: "",
-        default_prompt_templates_dir=lambda: "",
-        default_skills_dir=lambda: "",
         load_plugin_toolsets=lambda tools_dir=None: None,
         register_tool_aliases=lambda: None,
     )
@@ -312,13 +308,9 @@ def test_prefs_ollama_openai_agent_blobs_apply_to_settings(monkeypatch):
         core_tools=app.registry.core_tools,
         plugin_toolsets=app.registry.plugin_toolsets,
         normalize_tool_name=app.registry.normalize_tool_name,
-        merge_prompt_templates=lambda p: p,
-        load_skills_from_dir=lambda p: {},
-        resolved_prompt_templates_dir=lambda _p=None: "",
+        load_skills=lambda _p=None: {},
         resolved_skills_dir=lambda _p=None: "",
         resolved_tools_dir=lambda _p=None: "",
-        default_prompt_templates_dir=lambda: "",
-        default_skills_dir=lambda: "",
         load_plugin_toolsets=lambda tools_dir=None: None,
         register_tool_aliases=lambda: None,
     )
@@ -342,13 +334,9 @@ def test_prefs_stored_env_overrides_existing_settings(monkeypatch):
         core_tools=app.registry.core_tools,
         plugin_toolsets=app.registry.plugin_toolsets,
         normalize_tool_name=app.registry.normalize_tool_name,
-        merge_prompt_templates=lambda p: p,
-        load_skills_from_dir=lambda p: {},
-        resolved_prompt_templates_dir=lambda _p=None: "",
+        load_skills=lambda _p=None: {},
         resolved_skills_dir=lambda _p=None: "",
         resolved_tools_dir=lambda _p=None: "",
-        default_prompt_templates_dir=lambda: "",
-        default_skills_dir=lambda: "",
         load_plugin_toolsets=lambda tools_dir=None: None,
         register_tool_aliases=lambda: None,
     )
@@ -402,13 +390,9 @@ def test_prefs_system_prompt_inline_roundtrip(tmp_path, monkeypatch):
         core_tools=app.registry.core_tools,
         plugin_toolsets=app.registry.plugin_toolsets,
         normalize_tool_name=app.registry.normalize_tool_name,
-        merge_prompt_templates=lambda p: p,
-        load_skills_from_dir=lambda p: {},
-        resolved_prompt_templates_dir=lambda _p=None: "",
+        load_skills=lambda _p=None: {},
         resolved_skills_dir=lambda _p=None: "",
         resolved_tools_dir=lambda _p=None: "",
-        default_prompt_templates_dir=lambda: "",
-        default_skills_dir=lambda: "",
         load_plugin_toolsets=lambda tools_dir=None: None,
         register_tool_aliases=lambda: None,
     )
@@ -449,13 +433,9 @@ def test_prefs_system_prompt_path_roundtrip(tmp_path, monkeypatch):
         core_tools=app.registry.core_tools,
         plugin_toolsets=app.registry.plugin_toolsets,
         normalize_tool_name=app.registry.normalize_tool_name,
-        merge_prompt_templates=lambda p: p,
-        load_skills_from_dir=lambda p: {},
-        resolved_prompt_templates_dir=lambda _p=None: "",
+        load_skills=lambda _p=None: {},
         resolved_skills_dir=lambda _p=None: "",
         resolved_tools_dir=lambda _p=None: "",
-        default_prompt_templates_dir=lambda: "",
-        default_skills_dir=lambda: "",
         load_plugin_toolsets=lambda tools_dir=None: None,
         register_tool_aliases=lambda: None,
     )
@@ -583,7 +563,7 @@ def test_interactive_settings_save_command(tmp_path, monkeypatch):
     data = json.loads(pref_path.read_text(encoding="utf-8"))
     assert data["version"] == 4
     assert data["second_opinion_enabled"] is True
-    # Default prompt templates should not be snapshotted into system_prompt unless explicitly set/pinned.
+    # The skill in use should not be snapshotted into system_prompt unless explicitly set/pinned.
     assert "system_prompt" not in data
     assert "system_prompt_path" not in data
     # Default settings groups should not be snapshotted unless changed.
@@ -808,7 +788,7 @@ def test_set_model_and_reviewer(monkeypatch):
 
 def test_interactive_use_skill_unknown(monkeypatch):
     lines = [
-        "/skill not_a_skill hello",
+        "/skill run not_a_skill hello",
         "/quit",
     ]
     buf = io.StringIO()
@@ -816,7 +796,7 @@ def test_interactive_use_skill_unknown(monkeypatch):
         _app, session = build_test_session(monkeypatch, verbose=0)
         run_session_lines(session, lines)
     out = buf.getvalue().lower()
-    assert "unknown skill" in out
+    assert "no skill named 'not_a_skill'" in out
 
 
 def test_interactive_skill_list(monkeypatch):
@@ -829,21 +809,7 @@ def test_interactive_skill_list(monkeypatch):
         _app, session = build_test_session(monkeypatch, verbose=0)
         run_session_lines(session, lines)
     out = buf.getvalue()
-    assert ("Skills:" in out) or ("(no skills loaded)" in out)
-
-
-def test_interactive_skill_help_and_prompt_template_help(monkeypatch):
-    lines = [
-        "/skill help",
-        "/set prompt_template help",
-        "/quit",
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0)
-        run_session_lines(session, lines)
-    out = buf.getvalue().lower()
-    assert "/skill" in out and "prompt_template" in out
+    assert "* coding" in out and "* in use: coding" in out and "[workflow]" in out
 
 
 def test_interactive_help_is_top_level(monkeypatch):

@@ -1,5 +1,5 @@
 {
-  "description": "Python programming: write, run, and iterate on Python code with a tight feedback loop.",
+  "description": "Python: write a real script, run it, improve it.",
   "triggers": [
     "python",
     "py",

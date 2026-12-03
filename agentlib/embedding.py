@@ -63,10 +63,8 @@ def build_embedded_session(
         background reconnect results) instead of stderr; may be called from any thread.
         Full-screen hosts should pass one. Installed on the app (``AgentApp.set_mcp_notifier``).
     """
-    from agentlib import prompt_templates_io
     from agentlib.app import default_app
     from agentlib.llm.profile import default_primary_llm_profile
-    from agentlib.skills.loader import load_skills_from_dir
 
     reuse_app = app is not None
     if not reuse_app:
@@ -77,18 +75,7 @@ def build_embedded_session(
 
     skills_map = st.get("skills")
     if not isinstance(skills_map, dict) or not skills_map:
-        skills_map = load_skills_from_dir(app.resolved_skills_dir(raw_prefs))
-
-    templates = st.get("prompt_templates")
-    if not isinstance(templates, dict) or not templates:
-        templates = prompt_templates_io.load_prompt_templates_from_dir(
-            app.resolved_prompt_templates_dir(raw_prefs)
-        )
-
-    template_default = (st.get("prompt_template_default") or "").strip() or "coding"
-    system_prompt, system_prompt_path, prompt_template = app.resolve_session_prompt(
-        st, templates, template_default
-    )
+        skills_map = app.load_skills(raw_prefs)
 
     session = app.build_session(
         verbose=int(verbose),
@@ -103,14 +90,10 @@ def build_embedded_session(
         reviewer_hosted_profile=st.get("reviewer_hosted_profile"),
         reviewer_ollama_model=st.get("reviewer_ollama_model"),
         skills_map=skills_map,
-        prompt_templates=templates,
-        prompt_template_default=template_default,
-        prompt_templates_dir=app.resolved_prompt_templates_dir(raw_prefs),
         skills_dir=app.resolved_skills_dir(raw_prefs),
         tools_dir=app.resolved_tools_dir(raw_prefs),
-        system_prompt_override=system_prompt,
-        system_prompt_path=system_prompt_path,
-        session_prompt_template=prompt_template,
+        system_prompt_override=st.get("system_prompt"),
+        system_prompt_path=st.get("system_prompt_path"),
         python_fork_agent=python_fork_agent,
         python_fork_background_agent=python_fork_background_agent,
         python_delegate_line=python_delegate_line,

@@ -31,12 +31,11 @@ py-modules = ["agent", "agent_tui", "_bootstrap"]
 
 [tool.setuptools.packages.find]
 where = ["."]
-include = ["agentlib*", "tools*", "skills*", "prompt_templates*"]
+include = ["agentlib*", "tools*", "skills*"]
 exclude = ["tests*", "subtest*"]
 
 [tool.setuptools.package-data]
 "skills" = ["*.json", "references/*.md"]
-"prompt_templates" = ["*.json"]
 
 [dependency-groups]
 dev = [

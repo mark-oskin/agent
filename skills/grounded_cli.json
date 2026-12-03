@@ -1,15 +1,14 @@
 {
-  "description": "Unfamiliar programs and CLIs: ground in --help/version/docs before acting; avoid invented flags.",
+  "description": "Unfamiliar command-line programs: read the help before acting.",
   "triggers": [
-    "unfamiliar",
-    "never used",
-    "first time",
-    "learn how",
+    "unfamiliar command",
+    "unfamiliar program",
+    "never used this",
     "how do i use",
     "man page",
     "--help",
-    "new tool",
-    "new program",
+    "command-line tool",
+    "new cli",
     "cheatsheet"
   ],
   "prompt": "Working with a program you may not know:\n- Do not guess subcommands, flags or config keys. Read them from the program itself (`--help`, `--version`, subcommand help) or from its documentation.\n- Work in three stages: find out what the program offers, run the smallest safe command that proves it works, then do the real task in small steps.\n- The grounding commands below are templates: put the real program name in place of <program>.\n- For web documentation, use the official site. If a page fails, say so and fall back to the help output.\n- When you report success, give the exact commands you ran and the program version.",

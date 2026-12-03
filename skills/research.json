@@ -1,8 +1,8 @@
 {
-  "description": "Research: web verification and source-grounded answers.",
+  "description": "Research: search the web, read the pages, name the sources.",
   "triggers": [
     "research",
-    "sources",
+    "cite sources",
     "citations",
     "wikipedia",
     "verify online",

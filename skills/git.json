@@ -1,5 +1,5 @@
 {
-  "description": "Git: safe worktree operations (prefer use_git over run_command).",
+  "description": "Git: status, commits, branches and pushes, done safely.",
   "triggers": [
     "git",
     "commit",

@@ -22,15 +22,18 @@ def test_lock_blocks_changes_and_allows_reading(monkeypatch, capsys, tmp_path):
         "/tools disable read_file",
         "/tools reload",
         "/prompt set be brief",
-        "/template use concise",
+        "/skill use concise",
+        "/skill off",
+        "/skill reload",
     ):
         assert "locked" in _run(session, line), line
     assert session.verbose == 0
     assert session.settings.get_bool(("agent", "streaming")) is True
     assert "read_file" in session.enabled_tools
     assert session.session_system_prompt is None
+    assert session.skill_in_use() == "coding"
 
-    for line in ("/show", "/show all", "/show streaming", "/tools", "/prompt show", "/template list"):
+    for line in ("/show", "/show all", "/show streaming", "/tools", "/prompt show", "/skill list", "/skill show git"):
         assert "locked" not in _run(session, line), line
 
     session.execute_line("/mcp enable")

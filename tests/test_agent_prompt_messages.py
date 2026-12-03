@@ -78,21 +78,23 @@ def test_second_opinion_listed_only_when_available():
     assert "second_opinion" not in _system(tool_call_mode="native", second_opinion=True)
 
 
-def test_overlay_template_follows_tool_call_mode():
-    template = prompts.resolve_prompt_template_text(
-        "coding", {"coding": {"kind": "overlay", "text": "Focus on minimal diffs."}}
-    )
+def test_skill_in_use_follows_tool_call_mode():
+    override = prompts.system_prompt_with_skill(None, "Focus on minimal diffs.")
     tools = frozenset({"search_web", "grep"})
     native = prompts.effective_system_instruction_text_for_tools(
-        template, tools, tool_call_mode="native", primary_profile=None
+        override, tools, tool_call_mode="native", primary_profile=None
     )
     assert native == prompts.NATIVE_SYSTEM_INSTRUCTIONS + "\n\nFocus on minimal diffs."
     json_body = prompts.effective_system_instruction_text_for_tools(
-        template, tools, tool_call_mode="json", primary_profile=None
+        override, tools, tool_call_mode="json", primary_profile=None
     )
     assert json_body.startswith(prompts.JSON_SYSTEM_INSTRUCTIONS)
     assert "- grep: " in json_body and json_body.endswith("Focus on minimal diffs.")
     assert json_body.index("- grep: ") < json_body.index("Focus on minimal diffs.")
+    # A custom prompt keeps its own text and still gets the skill; no skill leaves it alone.
+    assert prompts.system_prompt_with_skill("Be a pirate.", "Be brief.") == "Be a pirate.\n\nBe brief."
+    assert prompts.system_prompt_with_skill("Be a pirate.", "") == "Be a pirate."
+    assert prompts.system_prompt_with_skill(None, None) is None
 
 
 def test_custom_prompt_is_used_as_written():

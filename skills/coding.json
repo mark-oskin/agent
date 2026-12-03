@@ -1,0 +1,4 @@
+{
+  "description": "General coding: small, safe changes and how to test them.",
+  "prompt": "When the task is about code: make correct changes with minimal risk, prefer small diffs, and say how to test what you changed. Ask a question only when you cannot proceed without the answer."
+}

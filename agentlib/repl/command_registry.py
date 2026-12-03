@@ -6,7 +6,7 @@ import shlex
 from dataclasses import dataclass
 from typing import Callable, Literal, Optional, TYPE_CHECKING
 
-from agentlib import settings_commands
+from agentlib import settings_commands, skill_commands
 
 if TYPE_CHECKING:
     from agentlib.session import AgentSession, SessionLineResult
@@ -94,11 +94,10 @@ def _handle_clear(session: "AgentSession", _line: str) -> "SessionLineResult":
     from agentlib.session import SessionLineResult
 
     session.messages.clear()
-    session.last_reuse_skill_id = None
     session.repl_last_user_query = None
     session.repl_last_assistant_answer = None
     return session._emit_repl_command_text(
-        "Context cleared (including stored skill for /skill reuse)."
+        "Context cleared."
     )
 
 
@@ -191,6 +190,8 @@ def _complete_setting_value(session: "AgentSession", name: str, partial: str) ->
         fixed = [w for w in ("off", "on", "hosted") if w.startswith(partial.lower())]
         return fixed + _complete_ollama_model_names(session, partial)
     choices = SETTING_CHOICES.get(name)
+    if name == "skill":
+        choices = ("off", *sorted(session.skills_map))
     path = resolve_setting_name(name)
     if not choices and path is not None and isinstance(DEFAULT_SETTINGS[path[0]][path[1]], bool):
         choices = ("on", "off")
@@ -258,16 +259,16 @@ def _complete_tools(
     return []
 
 
-def _complete_template(
+def _complete_skill(
     session: "AgentSession",
     tokens: list[str],
     partial: str,
     ctx: ReplCompletionContext,
 ) -> list[str]:
     if len(tokens) == 1:
-        return _complete_prefix(("list", "show", "use", "default", "set", "delete"))(session, tokens, partial, ctx)
-    if len(tokens) == 2 and tokens[1].lower() in ("use", "default", "set", "delete"):
-        return [n for n in sorted(session.prompt_templates) if n.startswith(partial)]
+        return _complete_prefix(("list", "show", "use", "off", "run", "auto", "reload"))(session, tokens, partial, ctx)
+    if len(tokens) == 2 and tokens[1].lower() in ("show", "use", "run"):
+        return [n for n in sorted(session.skills_map) if n.startswith(partial)]
     return []
 
 
@@ -403,36 +404,13 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             handler=lambda s, ln: s._cmd_while(ln),
         ),
         S(
-            "/use-skills",
-            match="prefix_lower",
-            priority=80,
-            help_line="  /use-skills …   (alias family for /skill)",
-            help_order=210,
-            handler=lambda s, ln: s._cmd_skill_backcompat(ln),
-        ),
-        S(
-            "/use-skill",
-            match="prefix_lower",
-            priority=80,
-            help_line="",
-            help_order=999,
-            handler=lambda s, ln: s._cmd_skill_backcompat(ln),
-        ),
-        S(
-            "/reuse-skill",
-            match="prefix_lower",
-            priority=80,
-            help_line="",
-            help_order=999,
-            handler=lambda s, ln: s._cmd_skill_backcompat(ln),
-        ),
-        S(
             "/skill",
-            match="prefix_lower",
+            match="first_token",
             priority=50,
-            help_line="  /skill …   (run manually, not via session_command)",
-            help_order=205,
-            handler=lambda s, ln: s._cmd_skill(ln),
+            help_line="  /skill list | show [NAME] | use NAME | off | run NAME REQUEST | auto REQUEST | reload",
+            help_order=77,
+            handler=lambda s, ln: skill_commands.cmd_skill(s, ln),
+            complete=_complete_skill,
         ),
         S(
             "/set",
@@ -486,15 +464,6 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             help_order=76,
             handler=lambda s, ln: settings_commands.cmd_prompt(s, ln),
             complete=_complete_prefix(("show", "set", "file", "save", "pin", "reset")),
-        ),
-        S(
-            "/template",
-            match="first_token",
-            priority=50,
-            help_line="  /template list | show | use NAME | default NAME | set NAME TEXT | delete NAME",
-            help_order=77,
-            handler=lambda s, ln: settings_commands.cmd_template(s, ln),
-            complete=_complete_template,
         ),
         S(
             "/source",

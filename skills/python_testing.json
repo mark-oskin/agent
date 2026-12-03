@@ -1,5 +1,5 @@
 {
-  "description": "Python testing: pytest-first workflow, fast unit tests, and repeatable repros.",
+  "description": "Python testing: pytest, a failing test first, repeatable tests.",
   "triggers": [
     "pytest",
     "unit test",

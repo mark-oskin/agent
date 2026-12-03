@@ -514,36 +514,6 @@ def test_context_manager_prefs_applied_without_env(monkeypatch):
     assert len(out) < len(msgs)
 
 
-def test_prompt_templates_resolve_overlay_and_full(tmp_path):
-    from agentlib import prompt_templates_io
-
-    # Repo-root prompt templates directory.
-    project_dir = os.path.abspath(os.path.join(os.path.dirname(__file__), ".."))
-    templates = prompt_templates_io.load_prompt_templates_from_dir(os.path.join(project_dir, "prompt_templates"))
-    # overlay template yields default base + overlay.
-    from agentlib import prompts as agent_prompts
-
-    coding = agent_prompts.resolve_prompt_template_text("coding", templates)
-    assert isinstance(coding, str)
-    assert coding.startswith(agent_prompts.DEFAULT_PROMPT_PLACEHOLDER)
-    expanded = agent_prompts.effective_system_instruction_text_for_tools(coding, frozenset())
-    assert expanded.startswith(agent_prompts.JSON_SYSTEM_INSTRUCTIONS)
-    assert "minimal risk" in expanded
-    # full template overrides base.
-    templates2 = dict(templates)
-    templates2["xfull"] = {"kind": "full", "text": "FULL PROMPT"}
-    out = agent_prompts.resolve_prompt_template_text("xfull", templates2)
-    assert out == "FULL PROMPT"
-
-    # path template loads from file.
-    p = tmp_path / "p.txt"
-    p.write_text("FILE PROMPT", encoding="utf-8")
-    templates2["xfile"] = {"kind": "full", "path": str(p)}
-    out2 = agent_prompts.resolve_prompt_template_text("xfile", templates2)
-    assert out2 == "FILE PROMPT"
-    assert turn_support.is_tool_result_weak_for_dedup("[Web results]\nLink: https://a.test\nTitle: t") is False
-
-
 def test_enrich_search_query_adds_year_for_current(monkeypatch):
     from datetime import date as real_date
     import agentlib.tools.websearch as websearch
