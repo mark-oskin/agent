@@ -1,61 +1,77 @@
 ---
-title: Extension settings (/set extensions)
-description: Persisted JSON overrides under extensions.<id> for shipped modules such as the code pipeline; use /set save.
+title: Extension settings
+description: Settings that extensions add, used with the same /set, /show and /reset as every other setting.
 ---
 
-# Extension settings (`/set extensions`)
+# Extension settings
 
-Some **loaded REPL extensions** read optional numeric or string overrides from your **prefs file** (`~/.agent.json` by default, or `--config`). They are stored under the top-level **`extensions`** object: each **`<id>`** maps to a small dict of keys (e.g. pipeline limits).
+A loaded extension can add its own settings. They work exactly like the built-in ones; the only difference is the name, which starts with the extension's id:
 
-This is **not** the same as **`/load`** (which registers Python extensions for the current process). Here you are editing **saved settings** the extensions read on future runs after **`/set save`**.
+```text
+/show code_pipeline
+/set code_pipeline.fix_attempts_max 5
+/reset code_pipeline.fix_attempts_max
+/save
+```
 
----
+| Command | What it does |
+|---|---|
+| **`/show ID`** | All of one extension's settings, with descriptions. |
+| **`/show ID.NAME`** | One setting. |
+| **`/set ID.NAME VALUE`** | Change it. The name and the type of the value are checked against what the extension declared. |
+| **`/reset ID.NAME`** | Back to the extension's default. |
 
-## Commands
+`/show all` and Tab completion include the settings of every loaded extension. `/save` stores the ones you changed under `extensions.ID` in the prefs file, and they are read back the next time the extension is loaded.
 
-| Command | Purpose |
-|---------|---------|
-| **`/set extensions show`** | Print all extension override dicts. |
-| **`/set extensions <id> show`** | Print keys for one id (e.g. `code_pipeline`). |
-| **`/set extensions <id> set <key> <value>`** | Set a key (value is parsed as number, boolean, JSON literal, or plain text). |
-| **`/set extensions <id> unset <key>`** | Remove a key (revert to extension defaults where applicable). |
-
-**`<id>`** must match `^[a-zA-Z][a-zA-Z0-9_]{0,63}$` (letter first, then letters, digits, underscore; max 64 chars).
-
-**Persist:** After changes, run **`/set save`** (see below for `full` / `--full`).
-
-**Help:** `/set extensions help` prints a short reminder of the `extensions` JSON shape.
+An extension has to be loaded (**`/load`**) before its settings are checked. For an extension that is not loaded, `/set ID.NAME VALUE` works only if the prefs file already has settings for that id, and the value's type is guessed (`on`/`off`, a number, or text).
 
 ---
 
 ## Example: code pipeline
 
-The shipped **`extensions/code.py`** pipeline reads **`code_pipeline`** under `extensions`. Keys include (defaults are in the extension module if unset):
+`extensions/code.py` declares these under the id **`code_pipeline`**:
 
-- `fix_attempts_max` (3), `test_command` (empty: detect), `test_timeout` (300), `test_output_max` (4000), `user_ask_max_len` (8000)
-
-Example:
-
-```text
-/set extensions code_pipeline set fix_attempts_max 5
-/set save
-```
+| Setting | Default | Meaning |
+|---|---|---|
+| `code_pipeline.fix_attempts_max` | 3 | Times test failures are sent back to the agent before giving up. |
+| `code_pipeline.test_command` | (empty) | Shell command that runs the tests; empty means detect it. |
+| `code_pipeline.test_timeout` | 300 | Seconds allowed for one run of the test command. |
+| `code_pipeline.test_output_max` | 4000 | Characters of test output shown to the agent. |
+| `code_pipeline.user_ask_max_len` | 8000 | Longest request text passed to the agent, in characters. |
 
 Details of the pipeline: [Code pipeline extension](code-extension.md).
 
 ---
 
-## `/set save` snapshot shape
+## Declaring settings in your own extension
 
-- **`/set save`** — Writes prefs with a **minimal** delta by default (omits values that match built-in defaults where the serializer supports it).
-- **`/set save full`** or **`/set save --full`** — Writes a **full** snapshot for easier diffing or hand-editing.
+In `register_repl`, pass the defaults (each value's type becomes the setting's type) and optional one-line descriptions:
+
+```python
+_DEFAULTS = {"retries": 3, "endpoint": "", "strict": False}
+
+def register_repl(session, registry):
+    registry.register_command("mine", _cmd_mine)
+    registry.register_settings(
+        "my_ext",
+        _DEFAULTS,
+        help={"retries": "Times to retry a failed call."},
+    )
+
+def _cmd_mine(session, rest):
+    cfg = session.settings.extension_values("my_ext")   # defaults + the user's changes
+    ...
+```
+
+The id may not be `ollama`, `openai`, `agent`, `options`, `extensions`, `model`, `reviewer` or `verbose`.
+
+An extension's commands share one namespace with the built-in ones: `register_command` refuses a name that a built-in command already has (`/save`, `/tools`, …).
 
 ---
 
 ## See also
 
-- [Settings (`/set`, `/settings`)](settings-repl.md) — all `/set` topics including `save`
-- [Configuration & environment](environment.md)
+- [Settings (`/set`, `/show`)](settings-repl.md)
+- [REPL extensions](repl-extensions.md) (writing and loading extensions)
 - [Code pipeline extension](code-extension.md)
-- [REPL extensions](repl-extensions.md) (loading `.py` extensions)
-- [README — Configuration](../README.md#configuration)
+- [Configuration & environment](environment.md)

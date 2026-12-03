@@ -62,7 +62,7 @@ Bare **`/while`**, **`/while help`**, or **`/while --help`** prints the same usa
 
 ## See also
 
-- [Settings (`/set`, `/settings`)](settings-repl.md)
+- [Settings (`/set`, `/show`)](settings-repl.md)
 - [README — Interactive REPL](../README.md#interactive-repl-important-commands)
 - Parser: **`agentlib/repl/while_cmd.py`**
 - Session driver: **`agentlib/session.py`** (`_cmd_while`)

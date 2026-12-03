@@ -38,7 +38,7 @@ def _session(cwd, on_prompt, **prefs):
         execute_line = staticmethod(el)
 
     for k, v in prefs.items():
-        S.settings.extensions_set_kv("code_pipeline", k, str(v))
+        S.settings.extension_set_from_text("code_pipeline", k, str(v))
     return S(), prompts
 
 

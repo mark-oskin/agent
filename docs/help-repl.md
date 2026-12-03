@@ -17,15 +17,15 @@ There is **no** `/help <topic>` router in the session: discovery is **`/help`** 
 
 | Try | What you get |
 |-----|----------------|
-| **`/set help`** | Short index of `/set` topics (same dispatcher as **`/settings help`**). |
+| **`/set help`** | The settings commands with examples. **`/show all`** lists every setting with a one-line description. |
+| **`/tools`** · **`/prompt`** · **`/template`** (bare) | Usage for each. |
 | **`/mcp help`** | MCP servers: add/remove/list; **`/mcp status`** for tools, errors, and **`mcp_enabled`**. Stdio framing: default **Content-Length**; Python SDK servers use **`--framing ndjson`**. See [Configuration & environment](environment.md#mcp-model-context-protocol). |
 | **`/while help`** | Full `/while` grammar and judge semantics. |
 | **`/compact help`** | Percent / word targets for LLM compression. |
 | **`/fork help`** · **`/send help`** (TUI) | Comma-splitting and quoting rules for multi-line payloads. |
 | **`/load`** (bare) | Extension load grammar, `--help`, `/load info`. |
-| **`/set extensions help`** | Shape of the `extensions` prefs object. |
 
-Tool and toolset documentation in-session: **`/set tools describe <tool-id>`** (and toolset names where supported).
+Tool and toolset documentation in-session: **`/tools describe NAME`** (and toolset names where supported).
 
 During a chat turn, the model can invoke most of these slash lines via the native tool **`session_command`** and must answer from the returned text — see **[session-command.md](session-command.md)**.
 
@@ -35,7 +35,8 @@ During a chat turn, the model can invoke most of these slash lines via the nativ
 
 **Tab** in the interactive REPL (GNU readline / libedit) and in the **TUI prompt** share one completion engine (`agentlib/repl/command_registry.py` + `agentlib/repl/complete.py`):
 
-- Top-level slash commands and many subcommands (e.g. **`/context load`**, **`/set tools`**).
+- Top-level slash commands and many subcommands (e.g. **`/context load`**, **`/tools`**).
+- **`/set`**, **`/show`** and **`/reset`** complete setting names (including those of loaded extensions), and **`/set NAME`** completes the values of switches and fixed-choice settings.
 - **`/set model`** and **`/show model`** complete **local Ollama model tags** probed once at startup (`GET /api/tags`, short timeout).
 - **Single match** → completes and adds a trailing space.
 - **Multiple matches with a shared prefix** → extends the prefix.
@@ -50,7 +51,7 @@ Extensions loaded with **`/load`** can register extra completion via the command
 The printed list is intentionally short. These are still valid (see [REPL session & context](repl-session.md), [Settings](settings-repl.md), README):
 
 - **`/mcp help`** — configure Model Context Protocol servers (`list`, `add`, `remove`, **`--framing ndjson`** for Python SDK stdio, …).
-- **`/show`** (models, current primary/reviewer, …)
+- **`/show models`** (local Ollama models)
 - **`/skill`** …
 - **`/import FILE`** — injects file contents as the **next user turn** (different from **`/source`**, which runs lines as slash/input).
 
@@ -58,7 +59,7 @@ The printed list is intentionally short. These are still valid (see [REPL sessio
 
 ## See also
 
-- [Settings (`/set`, `/settings`)](settings-repl.md)
+- [Settings (`/set`, `/show`)](settings-repl.md)
 - [Configuration & environment](environment.md)
 - [`/while` loop](while-repl.md)
 - [REPL extensions](repl-extensions.md)

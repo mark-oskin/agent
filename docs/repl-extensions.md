@@ -32,7 +32,7 @@ Tokens after the **first `--` that follows the file path** are **load options**.
 
 ## Author contract (sketch)
 
-- **`register_repl(session, registry)`** (required): register handlers with `registry.register_command("name", handler)` for `/name …` lines and optional `registry.register_help("…")` lines appended to `/help`.
+- **`register_repl(session, registry)`** (required): register handlers with `registry.register_command("name", handler)` for `/name …` lines optional `registry.register_help("…")` lines appended to `/help`, and `registry.register_settings(ID, defaults)` for settings of its own (see [Extension settings](extension-settings.md)). A command name that a built-in command already uses is refused.
 - **`describe_repl_load_options() -> str`** (optional): human text for `/load … --help` and `/load info …`.
 - **Return value:** `None`, a single `str`, or a `list[str]` of REPL lines to run via `execute_line` after a successful load.
 
@@ -43,8 +43,8 @@ Bundled examples: `extensions/queue_control.py`, `extensions/code.py` (see [Code
 ## See also
 
 - [REPL session & context](repl-session.md) (`/cd`, transcript save/load — not Python extensions)
-- [Extension settings (`/set extensions`)](extension-settings.md) (persisted prefs for extensions such as `code_pipeline`)
-- [Settings (`/set`, `/settings`)](settings-repl.md) (tools, LLM routing, context manager, `save`, …)
+- [Extension settings](extension-settings.md) (persisted prefs for extensions such as `code_pipeline`)
+- [Settings (`/set`, `/show`)](settings-repl.md) (tools, LLM routing, context manager, `save`, …)
 - [Plugin toolsets](plugin-toolsets.md) (LLM tools from `tools/`, not the same as `/load` extensions)
 - [Queue toolset and `/queue`](queue.md)
 - [Code pipeline extension](code-extension.md)

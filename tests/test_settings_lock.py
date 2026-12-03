@@ -1,47 +1,49 @@
-"""Per-session /set lock — blocks settings and MCP mutations."""
+"""Per-session /lock: blocks changes to settings, tools, prompts and MCP servers."""
 
 from __future__ import annotations
-
-import pytest
 
 from agentlib.embedding import fork_embedded_session
 from tests.harness import build_test_session
 
 
-def test_set_lock_blocks_mutation_allows_show(monkeypatch, capsys, tmp_path):
+def _run(session, line: str) -> str:
+    return session.execute_line(line).get("output") or ""
+
+
+def test_lock_blocks_changes_and_allows_reading(monkeypatch, capsys, tmp_path):
     _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "agent.json"))
-    session.execute_line("/set lock")
-    capsys.readouterr()
+    assert "locked" in _run(session, "/lock")
 
-    session.execute_line("/set verbose on")
-    out = capsys.readouterr().out
-    assert "locked" in out.lower()
+    for line in (
+        "/set verbose 2",
+        "/set streaming off",
+        "/reset streaming",
+        "/save",
+        "/tools disable read_file",
+        "/tools reload",
+        "/prompt set be brief",
+        "/template use concise",
+    ):
+        assert "locked" in _run(session, line), line
     assert session.verbose == 0
+    assert session.settings.get_bool(("agent", "streaming")) is True
+    assert "read_file" in session.enabled_tools
+    assert session.session_system_prompt is None
 
-    session.execute_line("/set ollama show")
-    out = capsys.readouterr().out
-    assert "locked" not in out.lower() or "ollama" in out.lower()
+    for line in ("/show", "/show all", "/show streaming", "/tools", "/prompt show", "/template list"):
+        assert "locked" not in _run(session, line), line
 
     session.execute_line("/mcp enable")
-    out = capsys.readouterr().out
-    assert "locked" in out.lower()
-
+    assert "locked" in capsys.readouterr().out.lower()
     session.execute_line("/mcp list")
-    out = capsys.readouterr().out
-    assert "locked" not in out.lower() or "mcp_enabled" in out
+    assert "locked" not in capsys.readouterr().out.lower()
 
 
-def test_set_unlock_is_not_available(monkeypatch, capsys, tmp_path):
+def test_lock_cannot_be_undone(monkeypatch, tmp_path):
     _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "agent.json"))
-    session.execute_line("/set lock")
-    capsys.readouterr()
-    session.execute_line("/set unlock")
-    out = capsys.readouterr().out
-    assert "no /set unlock" in out.lower() or "permanent" in out.lower()
+    _run(session, "/lock")
+    assert "already locked" in _run(session, "/lock")
     assert session.settings_locked
-    session.execute_line("/set verbose on")
-    capsys.readouterr()
-    assert session.verbose == 0
 
 
 def test_fork_copies_settings_lock(monkeypatch, tmp_path):

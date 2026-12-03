@@ -87,9 +87,9 @@ def test_tool_progress_message_includes_useful_params():
     s2 = tool_progress_message_with_settings("read_file", {"path": "/tmp/x.txt"}, settings=settings)
     assert "path" in s2 and "/tmp/x.txt" in s2
     s3 = tool_progress_message_with_settings(
-        "session_command", {"command": "/set thinking show"}, settings=settings
+        "session_command", {"command": "/show thinking"}, settings=settings
     )
-    assert "/set thinking show" in s3
+    assert "/show thinking" in s3
 
 
 def test_plugin_toolsets_load_and_route(monkeypatch):
@@ -131,20 +131,24 @@ def test_ollama_request_think_value_gpt_oss_defaults_to_medium(monkeypatch):
     app = default_app()
     app.settings = AgentSettings.defaults()
     app.settings.set(("ollama", "model"), "gpt-oss:20b")
-    app.settings.set(("agent", "thinking"), True)
-    app.settings.set(("agent", "thinking_level"), "")
+    app.settings.set_from_text("thinking", "on")
     assert app.ollama_request_think_value() == "medium"
+    app.settings.set_from_text("thinking", "high")
+    assert app.ollama_request_think_value() == "high"
 
 
-def test_ollama_request_think_false_when_disabled_even_if_level_set(monkeypatch):
-    """Stale AGENT_THINKING_LEVEL must not send think= to Ollama when thinking is off."""
+def test_ollama_request_think_value_follows_the_thinking_setting(monkeypatch):
     from agentlib.app import default_app
 
     app = default_app()
     app.settings = AgentSettings.defaults()
-    app.settings.set(("agent", "thinking"), False)
-    app.settings.set(("agent", "thinking_level"), "high")
-    assert app.ollama_request_think_value() is False
+    assert app.ollama_request_think_value() is False  # off by default
+    app.settings.set_from_text("thinking", "on")
+    assert app.ollama_request_think_value() is True
+    app.settings.set_from_text("thinking", "low")
+    assert app.ollama_request_think_value() == "low"
+    app.settings.set(("agent", "thinking"), True)  # a hand-edited prefs file
+    assert app.ollama_request_think_value() is True
 
 
 def test_show_thinking_prints_reasoning_between_markers(monkeypatch, capsys):
@@ -445,9 +449,6 @@ def test_context_window_manager_summarizes_when_over_budget(monkeypatch):
 
     settings = AgentSettings.defaults()
     settings.set(("agent", "context_tokens"), 200)
-    settings.set(("agent", "context_trigger_frac"), 0.50)
-    settings.set(("agent", "context_target_frac"), 0.40)
-    settings.set(("agent", "context_keep_tail_messages"), 4)
 
     def fake_summary(**kwargs):  # noqa: ARG001
         return "SUMMARY: keep constraints + decisions."
@@ -1348,8 +1349,11 @@ def test_app_context_compaction_runs_with_the_real_summarizer(monkeypatch):
     for i in range(20):
         msgs.append({"role": "user", "content": f"u{i} " + "x" * 400})
         msgs.append({"role": "assistant", "content": f"a{i} " + "y" * 400})
-    out = app.conversation_turn_deps().maybe_compact_context_window(
-        msgs, user_query="go on", primary_profile=None, verbose=0, context_cfg={"tokens": 2000}
-    )
+    app.settings.set_from_text("context_tokens", "2000")
+    compact = app.conversation_turn_deps().maybe_compact_context_window
+    out = compact(msgs, user_query="go on", primary_profile=None, verbose=0)
     assert len(out) < len(msgs)
     assert any("summary of earlier turns" in str(m.get("content")) for m in out)
+    # The context_manager setting switches it off.
+    app.settings.set_from_text("context_manager", "off")
+    assert compact(msgs, user_query="go on", primary_profile=None, verbose=0) == msgs

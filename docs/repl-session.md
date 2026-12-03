@@ -5,7 +5,7 @@ description: Working directory, saving and loading chat JSON, auto-save logs, an
 
 # REPL session: cwd, context, `/source`
 
-These commands affect **where tools run** and how the **transcript** is stored on disk. They complement `/clear`, `/compact`, and `/settings` (see `/help` for the full command list).
+These commands affect **where tools run** and how the **transcript** is stored on disk. They complement `/clear`, `/compact`, and `/set` (see `/help` for the full command list).
 
 ---
 
@@ -60,7 +60,7 @@ Paths are passed through `os.path.expanduser`.
 - If a sourced line triggers **`/quit`**, sourcing stops and the session exits.
 - On completion, prints how many lines were executed.
 
-Use for reproducible setup scripts (e.g. a sequence of `/settings` and `/load` lines).
+Use for reproducible setup scripts (e.g. a sequence of `/set` and `/load` lines).
 
 ---
 
@@ -74,8 +74,8 @@ Use for reproducible setup scripts (e.g. a sequence of `/settings` and `/load` l
 
 - [REPL extensions](repl-extensions.md) (`/load` Python extensions — different from **context** JSON)
 - [`/while` loop](while-repl.md)
-- [Extension settings (`/set extensions`)](extension-settings.md)
-- [Settings (`/set`, `/settings`)](settings-repl.md)
+- [Extension settings](extension-settings.md)
+- [Settings (`/set`, `/show`)](settings-repl.md)
 - [REPL help (`/help`)](help-repl.md)
 - [Configuration & environment](environment.md)
 - [README — Interactive REPL](../README.md#interactive-repl-important-commands)

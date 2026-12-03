@@ -7,7 +7,7 @@ description: Built-in tool ids always available to the model; disable per sessio
 
 **Core** tools are defined in code (not loaded from `tools/`). They can be **disabled** for a session; blocked calls return an error string to the model.
 
-**Discover:** `./agent.py --list-tools` (or `agent --list-tools`) prints ids and on/off state. In the REPL, `/settings tools` also lists **plugin** toolsets.
+**Discover:** `./agent.py --list-tools` (or `agent --list-tools`) prints ids and on/off state. In the REPL, `/tools` also lists **plugin** toolsets.
 
 **Aliases:** Natural phrases map to ids (for example “web search” → `search_web`). The authoritative alias table lives in `agentlib/tools/routing.py` as `CORE_TOOL_ENTRIES`.
 
@@ -31,14 +31,14 @@ description: Built-in tool ids always available to the model; disable per sessio
 | `replace_text` | Regex replace in a file (`path`, `pattern`, `replacement`, optional `replace_all`). For pattern-based changes; ordinary edits should use `edit_file`. |
 | `call_python` | Run Python in-process (`code`, optional `globals`); output includes prints and a JSON summary of assigned locals. Does **not** define `ai` / `session` — use `session_command` for slash lines. |
 | `task_list` | A checklist for multi-step work (`tasks`: list of `{task, status}` with status `pending`, `in_progress` or `done`). The model sends the whole list each time; the rendered checklist is shown to you and returned to the model with the next step. Keeps no state. |
-| `ask_user` | Ask you a question mid-task and wait for your reply (`question`). Only offered where someone can answer: the interactive REPL and the TUI. One-shot runs, piped input and embedded sessions never offer it. `agent.max_ask_user` limits questions per request (default `0` = no limit). |
+| `ask_user` | Ask you a question mid-task and wait for your reply (`question`). Only offered where someone can answer: the interactive REPL and the TUI. One-shot runs, piped input and embedded sessions never offer it. `max_ask_user` limits questions per request (default `0` = no limit). |
 | `session_command` | Run one REPL slash command (`command`); returns captured command output. See **[session-command.md](session-command.md)**. |
 
 ---
 
 ## Parameter details
 
-What the model is told about each core tool comes from two places: the description in `CORE_TOOL_DESCRIPTIONS` (`agentlib/tools/routing.py`) and the parameter schema in `agentlib/llm/tool_schemas.py`. In native tool-calling mode they are sent as the function definition; in `json` mode the same two are rendered into the tool list in the system prompt. **`/set tools describe <tool-id>`** prints both. If behavior differs from a summary here, treat those as the source of truth.
+What the model is told about each core tool comes from two places: the description in `CORE_TOOL_DESCRIPTIONS` (`agentlib/tools/routing.py`) and the parameter schema in `agentlib/llm/tool_schemas.py`. In native tool-calling mode they are sent as the function definition; in `json` mode the same two are rendered into the tool list in the system prompt. **`/tools describe NAME`** prints both. If behavior differs from a summary here, treat those as the source of truth.
 
 **See also:** [session_command](session-command.md), [Plugin toolsets](plugin-toolsets.md), [REPL session & context](repl-session.md), [Settings (`/set`)](settings-repl.md), [README § Tools](../README.md#tools).
 
@@ -46,7 +46,7 @@ What the model is told about each core tool comes from two places: the descripti
 
 One tool result is capped at about a quarter of the model's context window (and never above `ollama.tool_output_max` characters). `read_file` pages within that budget; other tools are cut with a note saying how much was left out.
 
-For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting it asks for the model's limit, capped at 32,768 tokens. To choose a different size set `agent.ollama_context_tokens` (for example `/set agent set ollama_context_tokens 65536`); a `num_ctx` in the Modelfile or in the primary request options is respected as is. A larger window uses more memory.
+For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting it asks for the model's limit, capped at 32,768 tokens. To choose a different size set `ollama_context_tokens` (for example `/set ollama_context_tokens 65536`); a `num_ctx` in the Modelfile or in the primary request options is respected as is. A larger window uses more memory.
 
 ## Web page text
 

@@ -1,5 +1,4 @@
 import json
-import re
 from dataclasses import dataclass, field
 from typing import Any, Dict, Optional, Tuple
 
@@ -8,10 +7,9 @@ DEFAULT_SETTINGS: dict = {
     "ollama": {
         "host": "http://localhost:11434",
         "model": "qwen3.6:latest",
-        "second_opinion_model": "llama3.2:latest",
+        "reviewer_model": "llama3.2:latest",
         "debug": False,
         "tool_output_max": 100000,
-        "search_enrich": True,
     },
     "openai": {
         "api_key": "",
@@ -26,55 +24,174 @@ DEFAULT_SETTINGS: dict = {
         "skills_dir": "",
         "tools_dir": "",
         "repl_history": "",
-        "repl_input_max_bytes": 0,  # 0 means use built-in default
+        "repl_input_max_bytes": 0,
         "repl_buffered_line": False,
-        "thinking": False,
-        "thinking_level": "",
-        # Show reply text while the model is generating it; when false, only the finished answer.
+        "thinking": "off",
         "streaming": True,
-        # Show the model's reasoning when it sends any.
         "show_thinking": True,
-        # Ollama tool transport: "native" (Ollama tools API) or "json" (format:json agent protocol).
         "tool_call_mode": "native",
         "search_web_max_results": 5,
         "search_web_backend": "ddg",
+        "search_enrich": True,
         "brave_search_api_key": "",
         "default_browser_engine": "chromium",
         "debug_search_web": False,
         "searxng_url": "https://searx.party",
         "auto_confirm_tool_retry": False,
+        "context_manager": True,
         "context_tokens": 0,
         "hosted_context_tokens": 0,
         "ollama_context_tokens": 0,
-        "disable_context_manager": False,
-        "context_trigger_frac": 0.75,
-        "context_target_frac": 0.55,
-        "context_keep_tail_messages": 12,
+        "context_trigger": 0.75,
+        "context_target": 0.55,
+        "context_keep_tail": 12,
         "router_transcript_max_messages": 80,
-        # Web verification (off by default). When True, each turn first asks a router model call
-        # whether a web search is required, and answers are held back until a page has been
-        # fetched. Costs 2-3 extra model calls per turn.
         "web_verification": False,
-        # Most questions the model may put to the user with the ask_user tool in one turn.
-        # 0 means no limit.
         "max_ask_user": 0,
-        # Agent loop budgets (per user turn): model iterations + web-verification tool caps.
         "max_agent_steps": 30,
         "max_agent_steps_web": 15,
         "max_tool_calls_web": 15,
         "max_fetch_page_web": 15,
-        # When True (default), PDF responses from fetch_page are converted to extracted text for the LLM.
         "fetch_page_pdf_to_text": True,
-        # When True, normal REPL turns auto-apply a skill whose trigger substring matches the user message.
         "skill_auto_match_triggers": False,
-        # Model Context Protocol: optional external tools via stdio or HTTP JSON-RPC.
         "mcp_enabled": False,
         "mcp_servers": [],
     },
-    # Optional overrides for REPL extensions (``/set extensions <id> …``). Each key is an extension id;
-    # defaults for an extension belong in that extension's module, not here.
+    # Settings of REPL extensions, one object per extension id. An extension's defaults belong
+    # in its own module, not here.
     "extensions": {},
 }
+
+SETTING_GROUPS = ("ollama", "openai", "agent")
+# Names before the dot in ``/set PREFIX.KEY`` that an extension may not use as its id.
+RESERVED_SETTING_PREFIXES = ("options", "extensions", "model", "reviewer", "verbose")
+
+# One line per setting, shown by ``/show all``. Every key in DEFAULT_SETTINGS has an entry
+# (a test checks this), so a new setting cannot ship undocumented.
+SETTING_HELP: dict = {
+    "ollama.host": "Address of the Ollama server.",
+    "ollama.model": "Local Ollama model (change it with /set model).",
+    "ollama.reviewer_model": "Local Ollama model for second opinions (change it with /set reviewer).",
+    "ollama.debug": "Log raw Ollama requests and responses.",
+    "ollama.tool_output_max": "Most characters of one tool result given to the model.",
+    "openai.api_key": "API key for the OpenAI-compatible cloud reviewer.",
+    "openai.base_url": "Base URL for the OpenAI-compatible cloud reviewer.",
+    "openai.model": "Model for the cloud reviewer.",
+    "openai.cloud_model": "Model for cloud second opinions (falls back to openai.model).",
+    "quiet": "Hide progress lines even when progress is on.",
+    "progress": "Show a progress line for each tool call.",
+    "prompt_templates_dir": "Directory of prompt templates (empty: the built-in one).",
+    "skills_dir": "Directory of skills (empty: the built-in one).",
+    "tools_dir": "Directory of plugin toolsets (empty: the built-in one).",
+    "repl_history": "File for REPL input history (empty: ~/.agent_repl_history).",
+    "repl_input_max_bytes": "Largest input line accepted, in bytes (0: built-in default).",
+    "repl_buffered_line": "Read input lines without readline editing.",
+    "thinking": "Ask the model to reason before answering: off, on, low, medium or high.",
+    "streaming": "Show reply text while the model writes it.",
+    "show_thinking": "Show the model's reasoning when it sends any.",
+    "tool_call_mode": "How tools are called: native (Ollama tools API) or json (JSON in the reply).",
+    "search_web_max_results": "Results returned by one web search.",
+    "search_web_backend": "Search engine: ddg, searxng or brave.",
+    "search_enrich": "Add today's date to searches about current events.",
+    "brave_search_api_key": "API key for the brave search backend.",
+    "default_browser_engine": "Browser engine for the browser tools: chromium or webkit.",
+    "debug_search_web": "Log what the web search backend returned.",
+    "searxng_url": "Address of the SearXNG server for the searxng backend.",
+    "auto_confirm_tool_retry": "Retry a failed tool call with corrected arguments without asking.",
+    "context_manager": "Summarise older messages when the conversation nears the context window.",
+    "context_tokens": "Context window size in tokens (0: detect it from the model).",
+    "hosted_context_tokens": "Context window assumed for hosted models (0: 131072).",
+    "ollama_context_tokens": "Context window requested from Ollama (0: the model's own).",
+    "context_trigger": "Fraction of the context window at which older messages are summarised.",
+    "context_target": "Fraction of the context window to shrink to when summarising.",
+    "context_keep_tail": "Recent messages never summarised.",
+    "router_transcript_max_messages": "Messages the web-verification router reads.",
+    "web_verification": "Check before each answer whether it needs the web, and hold it until a page is read.",
+    "max_ask_user": "Most questions the model may ask per request (0: no limit).",
+    "max_agent_steps": "Most model calls in one request.",
+    "max_agent_steps_web": "Most model calls in one request under web verification.",
+    "max_tool_calls_web": "Most web tool calls in one request under web verification.",
+    "max_fetch_page_web": "Most pages fetched in one request under web verification.",
+    "fetch_page_pdf_to_text": "Convert fetched PDF files to text.",
+    "skill_auto_match_triggers": "Apply a skill automatically when its trigger text appears in a request.",
+    "mcp_enabled": "Connect to the configured MCP servers.",
+    "mcp_servers": "MCP server list as JSON (manage it with /mcp).",
+}
+
+# Settings that only accept one of a fixed set of values.
+SETTING_CHOICES: dict = {
+    "thinking": ("off", "on", "low", "medium", "high"),
+    "tool_call_mode": ("native", "json"),
+    "search_web_backend": ("ddg", "searxng", "brave"),
+}
+
+
+def setting_name(group: str, key: str) -> str:
+    """The name a setting has in ``/set``: ``key`` for the agent group, else ``group.key``."""
+    return key if group == "agent" else f"{group}.{key}"
+
+
+def all_setting_names() -> list:
+    return [setting_name(g, k) for g in SETTING_GROUPS for k in DEFAULT_SETTINGS[g]]
+
+
+def resolve_setting_name(name: str) -> Optional[Tuple[str, str]]:
+    """``(group, key)`` for a ``/set`` name, or None when there is no such setting."""
+    n = (name or "").strip().lower().replace("-", "_")
+    group, key = n.split(".", 1) if "." in n else ("agent", n)
+    if group in SETTING_GROUPS and key in DEFAULT_SETTINGS[group]:
+        return group, key
+    return None
+
+
+def format_setting_value(value: Any) -> str:
+    """A setting value the way ``/set`` accepts it back."""
+    if isinstance(value, bool):
+        return "on" if value else "off"
+    if isinstance(value, (list, dict)):
+        return json.dumps(value, ensure_ascii=False)
+    return str(value)
+
+
+def _parse_as_type_of(default: Any, text: str, canonical: str) -> Any:
+    """``text`` as a value of the same type as ``default``. Raises ValueError."""
+    t = (text or "").strip()
+    if isinstance(default, bool):
+        if t.lower() not in ("on", "off"):
+            raise ValueError(f"{canonical} is on or off")
+        return t.lower() == "on"
+    if isinstance(default, int):
+        try:
+            return int(t, 10)
+        except ValueError:
+            raise ValueError(f"{canonical} needs a whole number") from None
+    if isinstance(default, float):
+        try:
+            return float(t)
+        except ValueError:
+            raise ValueError(f"{canonical} needs a number") from None
+    if isinstance(default, list):
+        try:
+            parsed = json.loads(t or "[]")
+        except json.JSONDecodeError as e:
+            raise ValueError(f"{canonical} needs a JSON array ({e})") from None
+        if not isinstance(parsed, list):
+            raise ValueError(f"{canonical} needs a JSON array")
+        return parsed
+    choices = SETTING_CHOICES.get(canonical)
+    if choices:
+        if t.lower() not in choices:
+            raise ValueError(f"{canonical} is one of: {', '.join(choices)}")
+        return t.lower()
+    return t
+
+
+def parse_setting_value(name: str, text: str) -> Any:
+    """Turn the text after ``/set NAME`` into a value of the setting's type. Raises ValueError."""
+    path = resolve_setting_name(name)
+    if path is None:
+        raise ValueError(f"unknown setting {name!r}")
+    return _parse_as_type_of(DEFAULT_SETTINGS[path[0]][path[1]], text, setting_name(*path))
 
 
 def _deepcopy_jsonable(obj: Any) -> Any:
@@ -87,13 +204,14 @@ class AgentSettings:
     """
     Process-local settings (defaults -> prefs json -> CLI overrides).
 
-    Storage format is JSON-compatible and intentionally matches ~/.agent.json groups:
-      - ollama.*
-      - openai.*
-      - agent.*
+    Stored as the groups of ~/.agent.json: ``ollama``, ``openai``, ``agent`` and ``extensions``.
+    In ``/set``, an agent setting goes by its bare key and the others by ``group.key``.
     """
 
     _data: Dict[str, Dict[str, Any]] = field(default_factory=lambda: _deepcopy_jsonable(DEFAULT_SETTINGS))
+    # Settings declared by loaded extensions: id -> {key: default} and id -> {key: one-line help}.
+    _extension_defaults: Dict[str, Dict[str, Any]] = field(default_factory=dict)
+    _extension_help: Dict[str, Dict[str, str]] = field(default_factory=dict)
 
     @classmethod
     def defaults(cls) -> "AgentSettings":
@@ -102,7 +220,7 @@ class AgentSettings:
     def as_groups_dict(self) -> dict:
         """Return a JSON-serializable dict containing only settings groups."""
         out: dict = {}
-        for grp in ("ollama", "openai", "agent", "extensions"):
+        for grp in SETTING_GROUPS + ("extensions",):
             cur = self._data.get(grp)
             out[grp] = dict(cur) if isinstance(cur, dict) else {}
         return out
@@ -115,7 +233,7 @@ class AgentSettings:
         being frozen into ~/.agent.json.
         """
         out: dict = {}
-        for grp in ("ollama", "openai", "agent"):
+        for grp in SETTING_GROUPS:
             cur = self._data.get(grp) if isinstance(self._data, dict) else None
             cur = cur if isinstance(cur, dict) else {}
             defs = DEFAULT_SETTINGS.get(grp) if isinstance(DEFAULT_SETTINGS.get(grp), dict) else {}
@@ -131,9 +249,41 @@ class AgentSettings:
             out["extensions"] = ext_out
         return out
 
+    def register_extension_settings(
+        self, ext_id: str, defaults: Dict[str, Any], help: Optional[Dict[str, str]] = None
+    ) -> None:
+        """Declare an extension's settings, so ``/set ID.KEY`` checks names and types and
+        ``/show`` lists them. Values already loaded from the prefs file are kept."""
+        eid = str(ext_id or "").strip()
+        if not eid or eid in SETTING_GROUPS or eid in RESERVED_SETTING_PREFIXES:
+            raise ValueError(f"extension settings id {ext_id!r} is empty or reserved")
+        self._extension_defaults[eid] = _deepcopy_jsonable(dict(defaults))
+        self._extension_help[eid] = dict(help or {})
+        root = self._data.setdefault("extensions", {})
+        merged = _deepcopy_jsonable(dict(defaults))
+        if isinstance(root.get(eid), dict):
+            merged.update(root[eid])
+        root[eid] = merged
+
+    def extension_ids(self) -> list:
+        """Extension ids that have settings: declared by a loaded extension or present in prefs."""
+        root = self._data.get("extensions")
+        stored = list(root) if isinstance(root, dict) else []
+        return sorted(set(self._extension_defaults) | set(stored))
+
+    def extension_values(self, ext_id: str) -> Dict[str, Any]:
+        root = self._data.get("extensions")
+        sub = root.get(ext_id) if isinstance(root, dict) else None
+        out = _deepcopy_jsonable(self._extension_defaults.get(ext_id, {}))
+        if isinstance(sub, dict):
+            out.update(sub)
+        return out
+
+    def extension_help(self, ext_id: str, key: str) -> str:
+        return str(self._extension_help.get(ext_id, {}).get(key, ""))
+
     def _extensions_defaults_root(self) -> dict:
-        d = DEFAULT_SETTINGS.get("extensions")
-        return d if isinstance(d, dict) else {}
+        return self._extension_defaults
 
     def _extensions_delta_vs_defaults(self) -> dict:
         root_defs = self._extensions_defaults_root()
@@ -184,86 +334,53 @@ class AgentSettings:
             root[eid_s] = base
         self._data["extensions"] = root
 
-    def extensions_show_all(self) -> str:
-        cur = self._data.get("extensions")
-        if not isinstance(cur, dict):
-            cur = {}
-        return json.dumps(cur, indent=2, ensure_ascii=False, sort_keys=True)
+    def extension_set_from_text(self, ext_id: str, raw_key: str, text: str) -> Any:
+        """Set ``ID.KEY`` from ``/set`` text; returns the stored value. Raises ValueError.
 
-    def extensions_show_id(self, ext_id: str) -> str:
-        cur = self._data.get("extensions")
-        if not isinstance(cur, dict):
-            cur = {}
-        sub = cur.get(ext_id)
-        if not isinstance(sub, dict):
-            sub = {}
-        return json.dumps(sub, indent=2, ensure_ascii=False, sort_keys=True)
-
-    def _coerce_extension_value(self, raw_value: str, ext_id: str, key: str) -> Any:
-        defs_sub = self._extensions_defaults_root().get(ext_id)
-        text = (raw_value or "").strip()
-        if isinstance(defs_sub, dict) and key in defs_sub:
-            dv = defs_sub[key]
-            if isinstance(dv, bool):
-                return text.lower() in ("1", "true", "yes", "y", "on")
-            if isinstance(dv, int) and not isinstance(dv, bool):
-                return int(float(text)) if text else 0
-            if isinstance(dv, float):
-                return float(text) if text else 0.0
-            return text
-        if text.lower() in ("1", "true", "yes", "y", "on"):
-            return True
-        if text.lower() in ("0", "false", "no", "n", "off"):
-            return False
-        try:
-            if text and all(c in "-0123456789" for c in text.lstrip("-")):
-                return int(text, 10)
-        except Exception:
-            pass
-        try:
-            return float(text)
-        except Exception:
-            return text
-
-    def extensions_set_kv(self, ext_id: str, raw_key: str, raw_value: str) -> str:
+        For an extension that declared its settings the key must exist and the value must fit
+        the default's type. Otherwise (the extension is not loaded) the type is guessed.
+        """
         key = (raw_key or "").strip().lower().replace("-", "_")
         if not key:
-            raise ValueError("empty key")
-        root = self._data.get("extensions")
-        if not isinstance(root, dict):
-            root = {}
-        sub = root.get(ext_id)
-        if not isinstance(sub, dict):
-            sub = {}
+            raise ValueError("empty setting name")
+        t = (text or "").strip()
+        declared = self._extension_defaults.get(ext_id)
+        if declared is not None:
+            if key not in declared:
+                raise ValueError(
+                    f"unknown setting {ext_id}.{key} (it has: {', '.join(sorted(declared))})"
+                )
+            value = _parse_as_type_of(declared[key], t, f"{ext_id}.{key}")
+        elif t.lower() in ("on", "off"):
+            value = t.lower() == "on"
         else:
-            sub = dict(sub)
-        sub[key] = self._coerce_extension_value(raw_value, ext_id, key)
-        root = dict(root)
+            try:
+                value = int(t, 10)
+            except ValueError:
+                try:
+                    value = float(t)
+                except ValueError:
+                    value = t
+        root = self._data.setdefault("extensions", {})
+        sub = dict(root.get(ext_id)) if isinstance(root.get(ext_id), dict) else {}
+        sub[key] = value
         root[ext_id] = sub
-        self._data["extensions"] = root
-        return f"extensions.{ext_id}.{key} set. Use /set save to persist."
+        return value
 
-    def extensions_unset_key(self, ext_id: str, raw_key: str) -> str:
+    def extension_reset(self, ext_id: str, raw_key: str) -> Any:
+        """Put ``ID.KEY`` back to the extension's default (or remove it). Returns the new value."""
         key = (raw_key or "").strip().lower().replace("-", "_")
-        if not key:
-            raise ValueError("empty key")
-        root = self._data.get("extensions")
-        if not isinstance(root, dict):
-            root = {}
-        sub = root.get(ext_id)
-        if not isinstance(sub, dict):
-            sub = {}
-        else:
-            sub = dict(sub)
-        defs_sub = self._extensions_defaults_root().get(ext_id)
-        if isinstance(defs_sub, dict) and key in defs_sub:
-            sub[key] = defs_sub[key]
+        root = self._data.setdefault("extensions", {})
+        sub = dict(root.get(ext_id)) if isinstance(root.get(ext_id), dict) else {}
+        declared = self._extension_defaults.get(ext_id, {})
+        if key not in sub and key not in declared:
+            raise ValueError(f"unknown setting {ext_id}.{key}")
+        if key in declared:
+            sub[key] = _deepcopy_jsonable(declared[key])
         else:
             sub.pop(key, None)
-        root = dict(root)
         root[ext_id] = sub
-        self._data["extensions"] = root
-        return f"extensions.{ext_id}.{key} reset. Use /set save to persist."
+        return sub.get(key)
 
     def get(self, path: Tuple[str, str]) -> Any:
         grp, key = path
@@ -312,129 +429,45 @@ class AgentSettings:
             self._data[grp] = {}
         self._data[grp][key] = value
 
-    def group_keys_lines(self, group: str) -> str:
-        grp = (group or "").strip().lower()
-        if grp not in ("ollama", "openai", "agent"):
-            return ""
-        keys = sorted(((DEFAULT_SETTINGS.get(grp) or {}).keys()))
-        lines = ["Keys:"]
-        for k in keys:
-            lines.append(f"  {k}")
-        return "\n".join(lines)
+    def set_from_text(self, name: str, text: str) -> Any:
+        """Set a setting from ``/set NAME VALUE`` text; returns the stored value. Raises ValueError."""
+        value = parse_setting_value(name, text)
+        self.set(resolve_setting_name(name), value)
+        return value
 
-    def group_show(self, group: str) -> str:
-        grp = (group or "").strip().lower()
-        if grp not in ("ollama", "openai", "agent"):
-            raise ValueError("group must be ollama, openai, or agent")
-        cur = self._data.get(grp) if isinstance(self._data, dict) else None
-        if not isinstance(cur, dict):
-            cur = {}
-        return json.dumps(cur, indent=2, ensure_ascii=False, sort_keys=True)
+    def reset(self, name: str) -> Any:
+        """Put a setting back to its default; returns the default. Raises ValueError."""
+        path = resolve_setting_name(name)
+        if path is None:
+            raise ValueError(f"unknown setting {name!r}")
+        value = _deepcopy_jsonable(DEFAULT_SETTINGS[path[0]][path[1]])
+        self.set(path, value)
+        return value
 
-    def group_set(self, group: str, raw_key: str, raw_value: str) -> str:
-        grp = (group or "").strip().lower()
-        key = (raw_key or "").strip().lower().replace("-", "_")
-        if grp not in ("ollama", "openai", "agent"):
-            raise ValueError("group must be ollama, openai, or agent")
-        defaults = DEFAULT_SETTINGS.get(grp) or {}
-        if key not in defaults:
-            raise ValueError(f"unknown key {key!r} for group {grp!r}")
-        dv = defaults.get(key)
-        text = (raw_value or "").strip()
-        if isinstance(dv, bool):
-            v: Any = text.lower() in ("1", "true", "yes", "y", "on")
-        elif isinstance(dv, int) and not isinstance(dv, bool):
-            v = int(float(text)) if text else 0
-        elif isinstance(dv, float):
-            v = float(text) if text else 0.0
-        elif isinstance(dv, list):
-            if not text.strip():
-                v = []
-            else:
-                try:
-                    parsed = json.loads(text)
-                except json.JSONDecodeError as e:
-                    raise ValueError(f"invalid JSON array for {key!r}: {e}") from e
-                if not isinstance(parsed, list):
-                    raise ValueError(f"{key!r} must be a JSON array")
-                v = parsed
-        else:
-            v = text
-        self.set((grp, key), v)
-        return f"{grp}.{key} set. Use /set save to persist."
+    def changed_names(self) -> list:
+        """Names of the settings whose value differs from the default."""
+        return [
+            setting_name(g, k)
+            for g in SETTING_GROUPS
+            for k, default in DEFAULT_SETTINGS[g].items()
+            if self.get((g, k)) != default
+        ]
 
-    def group_unset(self, group: str, raw_key: str) -> str:
-        grp = (group or "").strip().lower()
-        key = (raw_key or "").strip().lower().replace("-", "_")
-        if grp not in ("ollama", "openai", "agent"):
-            raise ValueError("group must be ollama, openai, or agent")
-        defaults = DEFAULT_SETTINGS.get(grp) or {}
-        if key not in defaults:
-            raise ValueError(f"unknown key {key!r} for group {grp!r}")
-        self.set((grp, key), defaults.get(key))
-        return f"{grp}.{key} reset to default. Use /set save to persist."
-
-    def apply_prefs_groups_with_legacy_migration(self, prefs: dict) -> None:
-        """
-        Apply settings from prefs into this settings object, supporting legacy shapes:
-        - prefs["ollama"]/["openai"]/["agent"] stored as env-like keys ("HOST", "OLLAMA_HOST", etc)
-        - legacy top-level keys like "ollama_model"
-        """
+    def apply_prefs(self, prefs: dict) -> list:
+        """Load the settings groups of a prefs file. Returns the names it did not recognise."""
+        unknown: list = []
         if not isinstance(prefs, dict):
-            return
-
-        def apply_group(group: str, mapping: dict) -> None:
+            return unknown
+        for group in SETTING_GROUPS:
+            mapping = prefs.get(group)
             if not isinstance(mapping, dict):
-                return
-            for k, v in mapping.items():
-                if v is None:
-                    continue
-                key0 = str(k).strip()
-                if not key0:
-                    continue
-                lk = key0.strip().lower().replace("-", "_")
-                # Accept both short keys ("host") and env-style keys ("OLLAMA_HOST", "HOST").
-                lk = re.sub(r"^(ollama_|openai_|agent_)", "", lk)
-                if group == "ollama":
-                    aliases = {
-                        "host": "host",
-                        "model": "model",
-                        "second_opinion_model": "second_opinion_model",
-                        "second_opinion": "second_opinion_model",
-                        "second_opinion_model_tag": "second_opinion_model",
-                        "tool_output_max": "tool_output_max",
-                        "debug": "debug",
-                        "search_enrich": "search_enrich",
-                    }
-                elif group == "openai":
-                    aliases = {
-                        "api_key": "api_key",
-                        "base_url": "base_url",
-                        "model": "model",
-                        "cloud_model": "cloud_model",
-                    }
-                else:
-                    aliases = {k: k for k in (DEFAULT_SETTINGS.get("agent") or {}).keys()}
-                    # Names used by prefs files saved before the display options were renamed.
-                    aliases["stream_assistant"] = "streaming"
-                    aliases["stream_thinking"] = "show_thinking"
-                if lk not in aliases:
-                    continue
-                self.set((group, aliases[lk]), v)
-
-        for grp in ("ollama", "openai", "agent"):
-            apply_group(grp, prefs.get(grp) if isinstance(prefs.get(grp), dict) else {})
-
-        # Legacy top-level keys.
-        if isinstance(prefs.get("ollama_model"), str) and prefs["ollama_model"].strip():
-            self.set(("ollama", "model"), prefs["ollama_model"].strip())
-        if (
-            isinstance(prefs.get("ollama_second_opinion_model"), str)
-            and prefs["ollama_second_opinion_model"].strip()
-        ):
-            self.set(("ollama", "second_opinion_model"), prefs["ollama_second_opinion_model"].strip())
-
+                continue
+            for key, value in mapping.items():
+                if key not in DEFAULT_SETTINGS[group]:
+                    unknown.append(f"{group}.{key}")
+                elif value is not None:
+                    self.set((group, key), value)
         ext_prefs = prefs.get("extensions")
         if isinstance(ext_prefs, dict):
             self.extensions_merge_from_prefs(ext_prefs)
-
+        return unknown

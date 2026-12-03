@@ -25,17 +25,17 @@ The toolset id is **`queue`**. It is **off** until you enable it (same rules as 
 **REPL (typical):**
 
 ```text
-/set tools queue enable
+/tools enable queue
 ```
 
 **Notes:**
 
 - Toolsets live under the project’s `tools/` directory. This repo ships **`tools/queue.py`**.
-- After adding or editing a plugin file, run **`/settings tools reload`** so imports refresh.
+- After adding or editing a plugin file, run **`/tools reload`** so imports refresh.
 - If **several** toolsets are enabled, the agent may only attach toolsets whose **triggers** match the current user message (see main docs on plugin routing). If **only** `queue` is enabled, it stays active for every request.
 - Trigger phrases registered for `queue` include: `queue`, `scratch`, `fifo`, `named list`.
 
-Use **`/settings tools describe list_add`** (or another tool id / `queue`) for the built-in parameter summary.
+Use **`/tools describe list_add`** (or another tool id / `queue`) for the built-in parameter summary.
 
 ---
 
@@ -128,7 +128,7 @@ Order is stable until you add more items or clear/replace the list.
 ## Unloading
 
 - **Extension:** `/unload` removes REPL slash handlers from loaded extension modules (see [REPL extensions](repl-extensions.md)).
-- **Toolset:** disable with **`/set tools queue disable`** (or adjust enabled toolsets in your config).
+- **Toolset:** disable with **`/tools disable queue`** (or adjust enabled toolsets in your config).
 
 ---
 
@@ -137,5 +137,5 @@ Order is stable until you add more items or clear/replace the list.
 - **[Documentation index](index.md)** — other guides (`/load`, core tools, plugin toolsets, code pipeline).
 - **[REPL extensions](repl-extensions.md)** — `/load`, `/unload`, `/extensions`.
 - **[REPL session & context](repl-session.md)** — `/cd`, `/context`, `/source`.
-- Repository **`README.md`** — plugin toolsets, `/settings tools`, routing.
+- Repository **`README.md`** — plugin toolsets, `/tools`, routing.
 - Source: **`tools/queue.py`**, **`extensions/queue_control.py`**.

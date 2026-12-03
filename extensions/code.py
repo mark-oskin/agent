@@ -22,8 +22,8 @@ When no command is found the change is reported as **unverified**.
 
 Flags (before the request): ``--plan``, ``--no_test``, ``--test "<command>"``.
 
-Settings: ``/set extensions code_pipeline set <key> <value>`` (then ``/set save``); keys are in
-``_DEFAULTS`` below.
+Settings: ``/set code_pipeline.<key> <value>`` (then ``/save``); ``/show code_pipeline`` lists them.
+Their defaults are in ``_DEFAULTS`` below.
 """
 
 from __future__ import annotations
@@ -44,15 +44,19 @@ from agentlib.sink import sink_print_compat
 EXTENSION_SETTINGS_ID = "code_pipeline"
 
 _DEFAULTS: dict[str, object] = {
-    # Times test failures are sent back to the agent before giving up.
     "fix_attempts_max": 3,
-    # Seconds allowed for one run of the test command.
     "test_timeout": 300,
-    # Shell command that runs the tests; empty means detect it.
     "test_command": "",
-    # Characters of test output shown to the agent (the end of the output is kept).
     "test_output_max": 4000,
     "user_ask_max_len": 8000,
+}
+
+_SETTINGS_HELP: dict[str, str] = {
+    "fix_attempts_max": "Times test failures are sent back to the agent before giving up.",
+    "test_timeout": "Seconds allowed for one run of the test command.",
+    "test_command": "Shell command that runs the tests (empty: detect it).",
+    "test_output_max": "Characters of test output shown to the agent (the end is kept).",
+    "user_ask_max_len": "Longest request text passed to the agent, in characters.",
 }
 
 USAGE = '[code] Usage: /code [--plan] [--no_test] [--test "<command>"] <description of the change>'
@@ -79,7 +83,7 @@ def _config(session) -> _Config:
     def _int(name: str, minimum: int) -> int:
         v = vals[name]
         if isinstance(v, bool):
-            v = int(v)  # ``/set extensions`` stores a bare 1 or 0 as true/false
+            v = int(v)  # a hand-edited prefs file may hold true/false
         try:
             n = int(str(v).strip(), 10)
         except (TypeError, ValueError):
@@ -454,8 +458,7 @@ def describe_repl_load_options() -> str:
     return (
         "This extension has no load options. After loading:\n"
         '  /code [--plan] [--no_test] [--test "<command>"] <description of the change>\n'
-        f"Settings: /set extensions {EXTENSION_SETTINGS_ID} set <key> <value> "
-        f"(keys: {', '.join(_DEFAULTS)})."
+        f"Settings: /set {EXTENSION_SETTINGS_ID}.NAME VALUE  (/show {EXTENSION_SETTINGS_ID} lists them)."
     )
 
 
@@ -465,4 +468,5 @@ def register_repl(_session, registry: ReplExtensionRegistry):
         "make a code change, then run the tests and fix failures until they pass."
     )
     registry.register_command("code", _cmd_code)
+    registry.register_settings(EXTENSION_SETTINGS_ID, _DEFAULTS, help=_SETTINGS_HELP)
     return None

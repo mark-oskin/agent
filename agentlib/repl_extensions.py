@@ -72,6 +72,22 @@ class ReplExtensionRegistry:
         self.session._repl_register_extension_command(key, handler, complete=complete)
         self._keys.append(key)
 
+    def register_settings(
+        self,
+        ext_id: str,
+        defaults: dict,
+        *,
+        help: Optional[dict] = None,
+    ) -> None:
+        """Declare this extension's settings: ``defaults`` maps each key to its default value
+        (the value's type is the setting's type) and ``help`` maps keys to one-line descriptions.
+
+        They then work like any other setting: ``/set ID.KEY VALUE``, ``/show ID``,
+        ``/reset ID.KEY``, saved by ``/save`` under ``extensions.ID`` in the prefs file. Read them
+        with ``session.settings.extension_values(ID)``.
+        """
+        self.session.settings.register_extension_settings(ext_id, defaults, help)
+
     def call_python_line(self, subcommand: str, rest: str = "") -> str:
         """Build a single ``/call_python`` line for this extension's script (quoted)."""
         return _format_call_python_invocation(self.script_path, subcommand, rest)

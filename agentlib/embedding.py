@@ -44,7 +44,7 @@ def build_embedded_session(
       session.execute_line("...")              # normal
       session.execute_line("...", emit=emit)   # typed events stream as they occur
 
-    Slash commands (e.g. `/set ...`, `/run_command ...`, `/call_python ...`, ``/load`` / ``/unload``)
+    Slash commands (e.g. `/set NAME VALUE`, `/run_command ...`, `/call_python ...`, ``/load`` / ``/unload``)
     and shell shorthand ``! CMD`` work the same way in embedded mode.
 
     Optional ``python_fork_agent`` / ``python_fork_background_agent`` / ``python_delegate_line`` / ``python_host_command`` hooks
@@ -108,7 +108,6 @@ def build_embedded_session(
         prompt_templates_dir=app.resolved_prompt_templates_dir(raw_prefs),
         skills_dir=app.resolved_skills_dir(raw_prefs),
         tools_dir=app.resolved_tools_dir(raw_prefs),
-        context_cfg=st.get("context_manager"),
         system_prompt_override=system_prompt,
         system_prompt_path=system_prompt_path,
         session_prompt_template=prompt_template,

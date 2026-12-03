@@ -78,7 +78,6 @@ def build_test_session(
         prompt_templates_dir=app.default_prompt_templates_dir(),
         skills_dir=app.default_skills_dir(),
         tools_dir=app.default_tools_dir(),
-        context_cfg={},
         system_prompt_override=None,
         system_prompt_path=None,
         session_prompt_template=None,

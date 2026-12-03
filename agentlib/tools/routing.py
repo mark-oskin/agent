@@ -65,7 +65,7 @@ CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
     ("ask_user", "Ask the user a question mid-task", ("ask", "ask user", "question", "clarify")),
     (
         "session_command",
-        "Run allowlisted /set session commands",
+        "Run one of this agent's slash commands",
         ("session set", "set thinking", "configure session", "settings"),
     ),
 )
@@ -73,7 +73,7 @@ CORE_TOOL_ENTRIES: tuple[tuple[str, str, tuple[str, ...]], ...] = (
 
 # What each core tool does and when to use it. This is the single description of a core tool:
 # it is sent as the native function ``description`` and, together with the parameter schema in
-# ``agentlib/llm/tool_schemas.py``, rendered into the JSON-mode tool list and ``/set tools describe``.
+# ``agentlib/llm/tool_schemas.py``, rendered into the JSON-mode tool list and ``/tools describe``.
 # Keep these short and free of parameter syntax (the schema carries parameters).
 CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
     "search_web": (
@@ -131,7 +131,8 @@ CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
     "session_command": (
         "Run one of this agent's own slash commands and return its output. "
         "Use it for questions about this session: /show model (model in use), /show models "
-        "(models available), /set thinking show, /set tools list, /help. "
+        "(models available), /show (settings changed from default), /show NAME (one setting, e.g. /show thinking), /tools (tools and whether each is on), /help. "
+        "Change a setting with /set NAME VALUE, e.g. /set thinking high or /set streaming off. "
         "In the multi-agent TUI, /fork NAME creates a new agent lane and /list shows the lanes. "
         "It cannot run /quit, /while or /skill."
     ),
@@ -207,7 +208,7 @@ def format_unknown_tool_hint(phrase: str) -> str:
                 internal = resolve_tool_token(m) or m
                 bits.append(f"{m} → {internal}" if m != internal else internal)
             lines.append("Did you mean: " + ", ".join(bits) + "?")
-    lines.append("Run /set tools (or --list-tools) for every tool and its id.")
+    lines.append("Run /tools (or --list-tools) for every tool and its id.")
     return "\n".join(lines)
 
 
@@ -224,12 +225,12 @@ def format_settings_tools_list(enabled_tools: AbstractSet[str]) -> str:
             on = "on" if tid in enabled_tools else "off"
             lines.append(f"  [{on}] {tid}")
     lines.append(
-        "Enable/disable: /set tools <id or phrase> enable|disable  "
-        "(e.g. /set tools web search enable)  or  -enable_tool shell"
+        "Enable/disable: /tools enable NAME, /tools disable NAME  "
+        "(e.g. /tools enable web search)  or  -enable_tool shell"
     )
     lines.append(
-        "Note: /skill or agent.skill_auto_match_triggers may narrow tools per message; "
-        "use /settings verbose 1 to see effective tools for a turn."
+        "Note: /skill or the skill_auto_match_triggers setting may narrow tools per message; "
+        "use /set verbose 1 to see the tools in effect for a turn."
     )
     return "\n".join(lines)
 

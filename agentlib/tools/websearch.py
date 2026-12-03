@@ -208,7 +208,7 @@ def search_web_effective_max_results(params: object, *, settings=None) -> int:
 
 
 def enrich_search_query_for_present_day(query: str, *, settings=None) -> str:
-    if not _settings_get_bool(settings, "ollama", "search_enrich", True):
+    if not _settings_get_bool(settings, "agent", "search_enrich", True):
         return query
     q = (query or "").strip()
     if not q:
@@ -581,8 +581,8 @@ def search_web(query: str, params: Optional[dict] = None, *, settings=None, fetc
     if backend == "brave" and not brave_search_api_key(settings):
         return (
             "[Search backend] brave (api.search.brave.com)\n\n"
-            "Brave Search is selected (search_web_backend=brave) but no API key is configured. "
-            "Set agent.brave_search_api_key (for example `/set agent set brave_search_api_key <KEY>` then `/set save`). "
+            "The search backend is brave but no API key is set. "
+            "Set one with `/set brave_search_api_key KEY`, then `/save`. "
             "Sign up at https://brave.com/search/api/ ."
         )
     parts: list[str] = []

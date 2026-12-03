@@ -953,14 +953,13 @@ def test_search_web_brave_parses_api_json(monkeypatch):
     assert calls and "api.search.brave.com" in calls[0][0]
 
 
-def test_debug_search_web_defaults_off_and_group_set():
+def test_debug_search_web_defaults_off_and_can_be_set():
     from agentlib.tools.websearch import _debug_search_web_log
 
     settings = AgentSettings.defaults()
     assert settings.get_bool(("agent", "debug_search_web"), True) is False
     assert _debug_search_web_log(settings) is None
-    msg = settings.group_set("agent", "debug_search_web", "on")
-    assert "set" in msg.lower()
+    assert settings.set_from_text("debug_search_web", "on") is True
     assert settings.get_bool(("agent", "debug_search_web"), False) is True
     assert callable(_debug_search_web_log(settings))
 

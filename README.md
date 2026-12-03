@@ -9,9 +9,9 @@ It can run as:
 
 ## What it does
 
-- Sends your request (plus conversation history) to the model using **native Ollama tool calling** by default (`agent.tool_call_mode: native`), with a **`json`** fallback that parses structured **`tool_call` / `answer`** objects from assistant text when needed.
+- Sends your request (plus conversation history) to the model using **native Ollama tool calling** by default (`tool_call_mode: native`), with a **`json`** fallback that parses structured **`tool_call` / `answer`** objects from assistant text when needed.
 - **Core tools** cover web (DuckDuckGo search, fetch HTML), the filesystem, `git`, shell commands, and in-process Python.
-- **Web verification is opt-in.** By default the model decides when to search. `/set agent set web_verification true` adds a router check on every request and holds answers until a page has been fetched — better grounding for current events, at 2–3 extra model calls per turn.
+- **Web verification is opt-in.** By default the model decides when to search. `/set web_verification on` adds a router check on every request and holds answers until a page has been fetched — better grounding for current events, at 2–3 extra model calls per turn.
 - **Plugin toolsets** add optional tools from a `tools/` directory, gated by your settings and per-request routing.
 - **Skills** (JSON in `skills/`) specialize behavior with extra prompt text, optional **multi-step workflows**, and a tighter **tool allowlist** when a skill matches.
 - A **context window** helper can summarize older turns when the transcript grows; settings live in `~/.agent.json` and the REPL.
@@ -19,7 +19,7 @@ It can run as:
 
 ## Documentation
 
-Longer user guides (core tools, plugin toolsets, `/load` extensions, cwd/context/`/source`, `/while`, `/set` topics, extension prefs, **`/help`**, environment/prefs, queue, code pipeline) live under **[docs/](docs/index.md)**. The marketing site also lists **[recommended local Ollama models](https://openchainsaw.com/docs/recommended-local-models/)**.
+Longer user guides (core tools, plugin toolsets, `/load` extensions, cwd/context/`/source`, `/while`, settings, extension settings, **`/help`**, environment/prefs, queue, code pipeline) live under **[docs/](docs/index.md)**. The marketing site also lists **[recommended local Ollama models](https://openchainsaw.com/docs/recommended-local-models/)**.
 
 ## Install
 
@@ -86,7 +86,7 @@ When this package is published to an index, you will also be able to run `uv too
 |--------|---------|
 | `--config <file>` | Use this JSON file instead of `~/.agent.json` |
 | `--model` / `--model=<name>` | Set primary model for this process (`OLLAMA_MODEL` for Ollama, or hosted model id if primary is hosted) |
-| `--list-tools` | Print **core** tools, ids, and on/off for this session, then exit (for plugin toolsets, use `/settings tools` in the REPL) |
+| `--list-tools` | Print **core** tools, ids, and on/off for this session, then exit (for plugin toolsets, use `/tools` in the REPL) |
 | `--enable-tool <id>` / `--disable-tool <id>` | Toggle tools for this run (repeatable) |
 | `--verbose` [0\|1\|2\|3] | `0` default; `1` logs tool use; `2` also streams raw model JSON (local Ollama); `3` also prints the full prompts sent to the model. Bare `--verbose` means `2` |
 | `--debug_log <file>` | Append full LLM request payloads to a file instead of the console |
@@ -131,10 +131,10 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 
 ## Configuration
 
-- **Default file:** `~/.agent.json` (versioned schema; the agent migrates/reads what it understands).
+- **Default file:** `~/.agent.json` (a setting name the agent does not know is reported at startup and ignored).
 - **Override path:** `--config ./path/to/agent.json`
-- In the **REPL**, use `/settings ollama`, `/settings openai`, `/settings agent` to view or set persisted settings, then **`/settings save`** to write the file.
-- **`/settings`** is the same as **`/set`**. For a topic map (tools, primary LLM, context manager, templates, …), see **[docs/settings-repl.md](docs/settings-repl.md)**. Prefs vs env vars: **[docs/environment.md](docs/environment.md)**.
+- In the **REPL**, **`/show`** lists the settings you have changed (**`/show all`** lists every one), **`/set NAME VALUE`** changes one, **`/reset NAME`** puts it back, and **`/save`** writes the file.
+- Tools, the system prompt and prompt templates have their own commands: **`/tools`**, **`/prompt`**, **`/template`**. The full list is in **[docs/settings-repl.md](docs/settings-repl.md)**. Prefs vs env vars: **[docs/environment.md](docs/environment.md)**.
 
 ## Interactive REPL (important commands)
 
@@ -148,23 +148,25 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/quit` | Exit |
 | `/clear` | Clear in-memory messages (and the stored skill for `/skill reuse`) |
 | `/compact` | Optional target **N%** (e.g. `25%`) or **word count** (e.g. `400`); default **10%** of current estimated tokens. Asks the primary LLM to compress the transcript, then replaces all messages with that summary (same scratch reset as `/clear`). |
-| `/show models` | List local Ollama models (`/api/tags`; alias **`/show local_models`**) |
+| `/show models` | List local Ollama models (`/api/tags`) |
 | `/usage` · `/tokens` | Show last Ollama prompt/completion usage from `/api/chat` (same command; **`/tokens`** is an alias) |
-| `/show model` | Current **primary** LLM (Ollama or hosted) |
-| `/show reviewer` | Current **second-opinion** reviewer model |
+| `/show model` | The model that answers (Ollama or hosted) |
+| `/show reviewer` | The **second-opinion** model, or `off` |
 | `/while [--max N] 'condition' do 'prompt' [, 'prompt' …]` | Same idea as **`while (condition) { … }`**: judge **1** = condition **true** (stay in loop), **0** = **false** (exit). After each **true** check, runs every **comma-separated** body prompt as its own REPL turn (step 1/N …), then re-checks. Capped by **--max** (default 50). See **`/while help`** and **[docs/while-repl.md](docs/while-repl.md)**. |
 | `/skill list` | List available skills (ids) from the current `skills_dir`. |
 | `/skill <skill> <request>` | Run a **specific** skill id (must exist in `skills_dir`); no model selection is performed. |
 | `/skill auto <request>` | Ask the model to pick a skill, then run it (may be multi-step). |
 | `/skill reuse <request>` | Follow-up using the same skill as the last `/skill` command (no re-selection). |
-| `/settings …` | Model routing, tools, toolsets, thinking, system prompt, templates, context manager, `save`, etc. |
+| `/set NAME VALUE` · `/show [NAME\|all]` · `/reset NAME` | Change, print or reset a setting (model, thinking, streaming, limits, …) |
+| `/save` · `/lock` | Write settings to the prefs file · freeze settings for this session |
+| `/tools` · `/prompt` · `/template` | Tools and toolsets · system prompt · prompt templates |
 | `/clipboard copy` · `/clipboard copy all` · `/clipboard paste` | Clipboard: last answer, full session JSON, or load clipboard **into your next input** without auto-running (**paste** echoes in the stdin REPL; **`agent_tui`** puts text in the prompt box) |
 
 **Tab completion:** In the CLI REPL and TUI prompt, **Tab** completes slash commands and common subcommands from one registry. **`/set model`** and **`/show model`** complete against local Ollama model names probed at startup. When several choices match and the prefix cannot extend, the CLI (readline) or TUI (transcript) lists the options.
 
 **Multi-agent hooks** (**`/send`** and related) need a UI that wires enqueue/delegate (e.g. **`agent_tui.py`**); in a plain stdin REPL they print a setup hint instead of forwarding.
 
-At `verbose=0`, startup is minimal (`Interactive mode. Type /help for commands.`). Use `/settings verbose 1` or `2` for a richer startup banner and tool logging.
+At `verbose=0`, startup is minimal (`Interactive mode. Type /help for commands.`). Use `/set verbose 1` or `2` for a richer startup banner and tool logging.
 
 ## Embedding / Python API
 
@@ -183,27 +185,27 @@ Pass **`emit=...`** to **`execute_line`** for streaming events (thinking, tool p
 
 ### Primary and reviewer LLMs
 
-- **Primary** defaults to local **Ollama**. You can switch to a **hosted** OpenAI-compatible base URL from the REPL: `/settings primary llm hosted …` or `… ollama`.
-- A **second-opinion** path can use another Ollama model or a separate hosted profile (`/settings second_opinion llm …`). Enable the feature with `/settings enable second_opinion` (and CLI flags as needed; see preferences).
-- **Tool transport:** default **`agent.tool_call_mode`** is **`native`** (Ollama **`tools`** on `/api/chat`). Use **`/set tool_call_mode json`** to revert to JSON-in-content tool calls; **`/set tool_call_mode show`** prints the current mode.
+- **Primary** defaults to local **Ollama**. Switch to a **hosted** OpenAI-compatible API from the REPL with `/set model hosted URL MODEL [API_KEY]`, and back with `/set model NAME`.
+- A **second-opinion** path can use another Ollama model or a separate hosted profile (`/set reviewer NAME` or `/set reviewer hosted URL MODEL [API_KEY]`). `/set reviewer off` turns it off again.
+- **Tool transport:** default **`tool_call_mode`** is **`native`** (Ollama **`tools`** on `/api/chat`). Use **`/set tool_call_mode json`** to revert to JSON-in-content tool calls; **`/show tool_call_mode`** prints the current mode.
 
 ### Context window
 
-The agent can **compact** older transcript turns when a heuristic size threshold is hit. Configure with `/settings context …` (tokens, trigger/target fractions, `keep_tail`, on/off) and persist with `/settings save`. Compaction can also be turned off with **`agent.disable_context_manager`** in prefs (`/set agent set disable_context_manager true` then `/set save`). Details: **[docs/environment.md](docs/environment.md)**.
+The agent can **compact** older transcript turns when a heuristic size threshold is hit. Configure it with the `context_tokens`, `context_trigger`, `context_target` and `context_keep_tail` settings, turn it off with `/set context_manager off`, and keep the change with `/save`. Details: **[docs/environment.md](docs/environment.md)**.
 
 ### Web search
 
-Web search result count is capped; configure via `~/.agent.json` / `/settings agent` where exposed. **Backend:** set **`agent.search_web_backend`** to **`ddg`** (default, DuckDuckGo HTML + instant answer), **`searxng`** (needs **`agent.searxng_url`**), or **`brave`** (Brave Search API — set **`agent.brave_search_api_key`**). See **[docs/environment.md](docs/environment.md)**.
+Web search result count is capped; configure via `~/.agent.json` / `/settings agent` where exposed. **Backend:** set **`search_web_backend`** to **`ddg`** (default, DuckDuckGo HTML + instant answer), **`searxng`** (needs **`searxng_url`**), or **`brave`** (Brave Search API — set **`brave_search_api_key`**). See **[docs/environment.md](docs/environment.md)**.
 
 ### MCP (Model Context Protocol) tools
 
 Optional **external tools** via MCP servers:
 
-- Use **`/mcp help`** in the REPL for **`list`**, **`status`**, **`add`**, **`remove`**, **`enable`** / **`disable`**, and **`reload`** (prefs keys **`agent.mcp_enabled`** and **`agent.mcp_servers`**). Full behavior, **stdio framing** (**`content-length`** vs **`ndjson`**), and examples: **[docs/environment.md](docs/environment.md#mcp-model-context-protocol)**.
+- Use **`/mcp help`** in the REPL for **`list`**, **`status`**, **`add`**, **`remove`**, **`enable`** / **`disable`**, and **`reload`** (prefs keys **`mcp_enabled`** and **`mcp_servers`**). Full behavior, **stdio framing** (**`content-length`** vs **`ndjson`**), and examples: **[docs/environment.md](docs/environment.md#mcp-model-context-protocol)**.
 - **stdio:** subprocess + JSON-RPC. Default wire format is **Content-Length** framing (typical for **`npx`** / Node servers). Python MCP SDK / **FastMCP** servers need **`--framing ndjson`** (stored as **`stdio_framing`** in prefs).
 - **HTTP:** JSON-RPC POST to a URL (simple request/response).
 - Each MCP tool appears as **`mcp_<server>_<tool>`** when it is in **this session's** **`enabled_tools`** (shared servers via **`/mcp enable`**, per-session via **`/mcp session on`**; **`/fork`** copies the parent's set).
-- After MCP-related prefs change in the REPL, resync runs **in the background** when MCP is enabled; use **`/mcp status`** or **`/set tools reload`** as documented in **environment.md**.
+- After MCP-related prefs change in the REPL, resync runs **in the background** when MCP is enabled; use **`/mcp status`** or **`/tools reload`** as documented in **environment.md**.
 
 ## Tools
 
@@ -228,11 +230,11 @@ These are always defined by the agent; you can **disable** ones you do not want 
 | `call_python` | Run Python in-process |
 | `task_list` | Checklist the model keeps for multi-step work |
 | `ask_user` | Ask you a question mid-task (interactive REPL and TUI only) |
-| `session_command` | Run one REPL slash command (e.g. `/set thinking show`, `/show models`) and return its output to the model — **[docs/session-command.md](docs/session-command.md)** |
+| `session_command` | Run one REPL slash command (e.g. `/show thinking`, `/show models`) and return its output to the model — **[docs/session-command.md](docs/session-command.md)** |
 
 Aliases exist for natural phrasing (e.g. “web search” → `search_web`); the REPL suggests names if you mistype one. Full table and parameter lines: **[docs/core-tools.md](docs/core-tools.md)**.
 
-**REPL:** `/set tools` lists core tools and **plugin** toolsets. `/set tools <tool or toolset> enable|disable` toggles them; `/set enable` / `/set disable` are for session features (second opinion, streaming, verbose).
+**REPL:** `/tools` lists core tools and **plugin** toolsets. `/tools enable NAME` and `/tools disable NAME` switch them.
 
 **CLI:** `--enable-tool` / `--disable-tool` (same ids).
 
@@ -241,14 +243,14 @@ Aliases exist for natural phrasing (e.g. “web search” → `search_web`); the
 Extra tools ship as **Python modules** in a **tools directory**:
 
 - **Default directory:** the repo’s `tools/` package (bundled `dev`, `desktop`, etc.).
-- **Override:** the **`tools_dir`** field in `~/.agent.json` (set via `/set agent set tools_dir …` and `/set save`, or a top-level `tools_dir` in older prefs — see **[docs/environment.md](docs/environment.md)**).
+- **Override:** the **`tools_dir`** field in `~/.agent.json` (set via `/set tools_dir …` and `/save`; see **[docs/environment.md](docs/environment.md)**).
 
 Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `triggers` (keywords or `regex:…` patterns), and a list of tools (`id`, `description`, `aliases`, `handler`).
 
-- **Enabling:** `/set tools <toolset> enable` turns on a toolset and its tools. Toolsets are **off** until you enable them.
+- **Enabling:** `/tools enable NAME` turns on a toolset and its tools. Toolsets are **off** until you enable them.
 - **Routing:** If **multiple** toolsets are enabled, the agent tries to **expose only** toolsets whose triggers match the current user request (keeps the tool list smaller). If only **one** toolset is enabled, it is always considered active for that request. If nothing matches, enabled toolsets are all considered (fallback).
-- **Reload:** after adding a new `.py` file, run `/settings tools reload` so imports refresh without restarting.
-- **Details:** `/settings tools describe <tool-id>` or `<toolset-name>` for parameters and return shape (where documented).
+- **Reload:** after adding a new `.py` file, run `/tools reload` so imports refresh without restarting.
+- **Details:** `/tools describe NAME` or `<toolset-name>` for parameters and return shape (where documented).
 
 ### Example bundled toolsets
 
@@ -263,7 +265,7 @@ Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `
 
 ## Skills
 
-Skills are **JSON files** (one file per skill) under **`skills/`** by default. Override the directory with the **`skills_dir`** preference (`/set agent set skills_dir …` and `/set save`, or top-level `skills_dir` in older prefs — see **[docs/environment.md](docs/environment.md)**).
+Skills are **JSON files** (one file per skill) under **`skills/`** by default. Override the directory with the **`skills_dir`** preference (`/set skills_dir …` and `/save`; see **[docs/environment.md](docs/environment.md)**).
 
 A typical skill object includes:
 
@@ -281,27 +283,27 @@ A typical skill object includes:
 - `/skill <skill> <request>` — runs a specific skill id (no selection).
 - `/skill reuse <request>` — reuses the **last** selected skill id without re-running selection (good for follow-ups).
 
-Optional **trigger auto-match** on normal REPL turns: `/set agent set skill_auto_match_triggers true` then `/set save` (default **false**). When off, skills run only via `/skill …` commands.
+Optional **trigger auto-match** on normal REPL turns: `/set skill_auto_match_triggers on` then `/save` (default **false**). When off, skills run only via `/skill …` commands.
 
-**Persisting** prompt templates, skills directory, and other session fields: `/settings save` writes `~/.agent.json` (or your `--config` file).
+**Persisting** prompt templates, skills directory, and other session fields: `/save` writes `~/.agent.json` (or your `--config` file).
 
 ## Ollama “thinking” (optional)
 
 For models that support it, the agent can send a **`think`** field. The reasoning is shown while it arrives (on stderr in the terminal, in the thinking panel in the TUI):
 
-- `/settings thinking on|off` and `level low|medium|high`
-- `/settings disable show_thinking` hides the reasoning (the model still thinks); `enable` shows it again
+- `/set thinking off|on|low|medium|high`
+- `/set show_thinking off` hides the reasoning (the model still thinks); `on` shows it again
 
-Some model families (e.g. `gpt-oss:*`) expect a **level**; if you enable thinking without a level, the agent may default the level to `"medium"`.
+Some model families (e.g. `gpt-oss:*`) expect a **level**; for them `/set thinking on` means `medium`.
 
 ### How replies are displayed
 
 Reply text appears while the model writes it. When the model says something, calls a tool, and then says more, each piece is its own block, in order, with the tool line between them. The answer is not printed a second time at the end.
 
-Two display options, both on by default (`/set save` to persist a change):
+Two display options, both on by default (`/save` to persist a change):
 
-- **`/set disable streaming`**: show only the finished answer, not the text as it is generated.
-- **`/set disable show_thinking`**: hide the model's reasoning.
+- **`/set streaming off`**: show only the finished answer, not the text as it is generated.
+- **`/set show_thinking off`**: hide the model's reasoning.
 
 `--verbose 1` shows each tool call with its parameters instead of the short progress line.
 

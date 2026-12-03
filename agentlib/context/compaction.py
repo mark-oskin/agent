@@ -98,8 +98,6 @@ def maybe_compact_context_window(
 ) -> list:
     cfg = context_cfg if isinstance(context_cfg, dict) else {}
     enabled = bool(cfg.get("enabled", True))
-    if settings_get_bool(("agent", "disable_context_manager"), False):
-        enabled = False
     if not enabled:
         return messages
 

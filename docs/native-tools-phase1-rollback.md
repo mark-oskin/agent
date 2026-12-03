@@ -23,4 +23,4 @@ git revert <phase1-commit-sha>   # or reset if not pushed
 git checkout 612274dcd175cba56924e0c27d30bd750b332804 -- .
 ```
 
-Default behavior is `agent.tool_call_mode: native`. Use `/set tool_call_mode json` to revert to JSON-in-content tool calls.
+Default behavior is `tool_call_mode: native`. Use `/set tool_call_mode json` to revert to JSON-in-content tool calls.

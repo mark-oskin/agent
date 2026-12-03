@@ -88,7 +88,7 @@ def _is_json_leaf_value(v: Any) -> bool:
 
 
 def parse_request_option_scalar_value(s: str) -> Any:
-    """Parse a CLI value for `/set primary request_options set ...`."""
+    """Parse a CLI value for ``/set options.NAME VALUE``."""
     raw = (s or "").strip()
     if not raw:
         return ""

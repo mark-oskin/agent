@@ -6,7 +6,6 @@ import hashlib
 import importlib.util
 import json
 import os
-import re
 import shlex
 import sys
 import traceback
@@ -14,15 +13,12 @@ from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import AbstractSet, Callable, Iterable, Optional
 
-import requests
 
 from agentlib.clipboard_io import ClipboardError, clipboard_read_text, clipboard_write_text
-from agentlib.coercion import coerce_verbose_level
 from agentlib.sink import emit_sink_scope, sink_emit, sink_print_compat
 from agentlib.tools.registry import ToolRegistry
 from agentlib.tools.routing import preferred_web_search_tool
 from agentlib.tools.turn_support import resolve_path_under_session
-from agentlib import prompts as agent_prompts
 from agentlib.tui_parse import parse_send_command, parse_turn_command
 from agentlib.tools import builtins as tool_builtins
 from agentlib.context.compaction import (
@@ -30,19 +26,13 @@ from agentlib.context.compaction import (
     format_messages_for_summary,
     llm_compress_transcript_for_repl,
 )
-from agentlib.llm.discovery import fetch_ollama_model_show
 from agentlib.llm.calls import DEFAULT_TOOL_CALL_MODE
-from agentlib.llm.profile import effective_ollama_model_from_profile, preserved_request_options
-from agentlib.llm.request_options import (
-    normalize_request_options_pref,
-    parse_request_option_scalar_value,
-)
+from agentlib.llm.profile import effective_ollama_model_from_profile
 
 from .repl_extensions import MAX_REPL_POST_LOAD_DEPTH, ReplExtensionRegistry
 from .runtime import ConversationTurnDeps, run_agent_conversation_turn
 from .settings import AgentSettings
 
-_EXTENSION_ID_RE = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 
 # Normalized names after ``--foo-bar`` → ``foo_bar`` (see :func:`_normalize_repl_load_flags`).
 _REPL_LOAD_KNOWN_FLAGS = frozenset({"single_lane"})
@@ -103,13 +93,6 @@ class _LoadedReplExtension:
 _IMPORT_INSTRUCTION_ERROR = object()
 
 
-# Display options switched with ``/set enable|disable <name>`` (stored as ``agent.<name>``).
-_DISPLAY_FEATURES = {
-    "streaming": "reply text appears while the model writes it",
-    "show_thinking": "the model's reasoning is shown when it sends any",
-}
-
-
 @dataclass
 class SessionLineResult:
     output: str = ""
@@ -141,7 +124,6 @@ class AgentSession:
         prompt_templates_dir: str,
         skills_dir: str,
         tools_dir: str,
-        context_cfg: Optional[dict],
         system_prompt_override: Optional[str],
         system_prompt_path: Optional[str],
         session_prompt_template: Optional[str],
@@ -169,21 +151,15 @@ class AgentSession:
         build_agent_prefs_payload: Callable[..., dict],
         write_agent_prefs_file: Callable[[dict], None],
         agent_prefs_path: Callable[[], str],
-        settings_group_keys_lines: Callable[[str], str],
-        settings_group_show: Callable[[str], str],
-        settings_group_set: Callable[[str, str, str], str],
-        settings_group_unset: Callable[[str, str], str],
         settings_get: Callable[[tuple, object], object],
         settings_set: Callable[[tuple, object], None],
-        # llm profile helpers for /settings primary/second_opinion llm ...
+        # llm profile helpers for /set model and /set reviewer
         LlmProfile_cls,
         default_primary_llm_profile: Callable[[], object],
         describe_llm_profile_short: Callable[[object], str],
         ollama_second_opinion_model: Callable[[], str],
         # thinking helpers
         ollama_request_think_value: Callable[[], object],
-        agent_thinking_level: Callable[[], str],
-        agent_thinking_enabled_default_false: Callable[[], bool],
         show_thinking_enabled: Callable[[], bool],
         verbose_ack_message: Callable[[int], str],
         parse_while_repl_tokens: Callable[[list[str]], tuple[int, str, list[str]]],
@@ -205,7 +181,7 @@ class AgentSession:
         self.enabled_toolsets = set(enabled_toolsets)
         # When False and agent.mcp_enabled, discovered mcp_* tools are merged into enabled_tools automatically.
         self.mcp_tools_opt_out = False
-        # When True, /set and /mcp cannot change prefs, session tool allowlists, or MCP wiring for this session.
+        # When True, /set, /tools, /prompt, /template and /mcp cannot change prefs, session tool allowlists, or MCP wiring for this session.
         self.settings_locked = False
         self.primary_profile = primary_profile
         self.reviewer_hosted_profile = reviewer_hosted_profile
@@ -216,7 +192,6 @@ class AgentSession:
         self.prompt_templates_dir = prompt_templates_dir
         self.skills_dir = skills_dir
         self.tools_dir = tools_dir
-        self.context_cfg = context_cfg if isinstance(context_cfg, dict) else {}
         self.session_system_prompt = system_prompt_override
         self.session_system_prompt_path = system_prompt_path
         self.session_prompt_template = session_prompt_template
@@ -276,10 +251,6 @@ class AgentSession:
         self._build_agent_prefs_payload = build_agent_prefs_payload
         self._write_agent_prefs_file = write_agent_prefs_file
         self._agent_prefs_path = agent_prefs_path
-        self._settings_group_keys_lines = settings_group_keys_lines
-        self._settings_group_show = settings_group_show
-        self._settings_group_set = settings_group_set
-        self._settings_group_unset = settings_group_unset
         self._settings_get = settings_get
         self._settings_set = settings_set
 
@@ -289,8 +260,6 @@ class AgentSession:
         self._ollama_second_opinion_model = ollama_second_opinion_model
 
         self._ollama_request_think_value = ollama_request_think_value
-        self._agent_thinking_level = agent_thinking_level
-        self._agent_thinking_enabled_default_false = agent_thinking_enabled_default_false
         self._show_thinking_enabled = show_thinking_enabled
         self._verbose_ack_message = verbose_ack_message
         self._parse_while_repl_tokens = parse_while_repl_tokens
@@ -443,8 +412,6 @@ class AgentSession:
         self.session_system_prompt_path = parent.session_system_prompt_path
         self.session_prompt_template = parent.session_prompt_template
         self._system_prompt_explicit = bool(getattr(parent, "_system_prompt_explicit", False))
-        ctx = parent.context_cfg
-        self.context_cfg = copy.deepcopy(ctx) if isinstance(ctx, dict) else {}
         self.template_default = parent.template_default
         pt = parent.prompt_templates
         self.prompt_templates = copy.deepcopy(pt) if isinstance(pt, dict) else {}
@@ -530,67 +497,6 @@ class AgentSession:
     @staticmethod
     def _mcp_subcommand_read_only(sub: str) -> bool:
         return sub in ("help", "-h", "--help", "list", "status")
-
-    @classmethod
-    def _set_subcommand_read_only(cls, key: str, toks: list[str]) -> bool:
-        key = key.lower().replace("-", "_")
-        n = len(toks)
-
-        def sub(i: int, default: str = "") -> str:
-            return toks[i].lower() if n > i else default
-
-        if key in ("help",):
-            return True
-        if key in ("ollama", "openai", "agent"):
-            if n < 3:
-                return True
-            return sub(2) in ("show", "list", "keys", "key", "help")
-        if key == "tools":
-            if n < 3:
-                return True
-            s2 = sub(2)
-            if s2 in ("list", "ls", "show"):
-                return True
-            if s2 in ("describe", "desc", "help") and n >= 4:
-                return True
-            return False
-        if key == "system_prompt":
-            if n < 3:
-                return True
-            return sub(2) == "show"
-        if key in ("prompt_template", "prompt_templates", "prompt"):
-            if n < 3:
-                return True
-            s2 = sub(2)
-            if s2 in ("help", "-h", "--help", "explain"):
-                return True
-            return s2 in ("list", "show")
-        if key in ("context", "context_manager", "context_window"):
-            if n < 3:
-                return True
-            return sub(2) == "show"
-        if key == "thinking":
-            if n < 3:
-                return True
-            return sub(2) == "show"
-        if key == "primary":
-            if n < 4:
-                return True
-            if sub(2) == "request_options":
-                if n < 4:
-                    return True
-                return sub(3) in ("show", "help", "-h", "--help")
-            return False
-        if key == "extensions":
-            if n < 3:
-                return True
-            a = sub(2)
-            if a in ("help", "-h", "--help", "show", "list"):
-                return True
-            if n >= 4 and sub(3) in ("show", "list"):
-                return True
-            return False
-        return False
 
     def seed_mcp_tools_if_connected(self) -> int:
         """Merge discovered MCP tool ids into ``enabled_tools`` when global MCP is on and session not opted out."""
@@ -757,7 +663,7 @@ class AgentSession:
         if sub == "enable":
             self._settings_set(("agent", "mcp_enabled"), True)
             sink_print_compat(
-                "agent.mcp_enabled = true (use /set save to persist). "
+                "MCP enabled  (/save to keep it). "
                 "Shared MCP servers will connect; this session enables discovered MCP tools by default "
                 "(use /mcp session off to opt out)."
             )
@@ -770,7 +676,7 @@ class AgentSession:
         if sub == "disable":
             self._settings_set(("agent", "mcp_enabled"), False)
             sink_print_compat(
-                "agent.mcp_enabled = false (use /set save to persist). "
+                "MCP disabled  (/save to keep it). "
                 "Shared MCP connections cleared; per-session enabled_tools entries for mcp_* are unchanged."
             )
             self._mcp_refresh_connections()
@@ -790,7 +696,7 @@ class AgentSession:
                 sink_print_compat(f"/mcp remove: no server named {toks[2]!r}")
                 return SessionLineResult()
             self._settings_set(("agent", "mcp_servers"), new)
-            sink_print_compat(f"Removed MCP server {toks[2]!r}. Use /set save to persist.")
+            sink_print_compat(f"Removed MCP server {toks[2]!r}. (/save to keep it)")
             self._mcp_refresh_connections()
             return SessionLineResult()
 
@@ -816,7 +722,7 @@ class AgentSession:
             self._settings_set(("agent", "mcp_servers"), new)
             sink_print_compat(
                 f"MCP server {spec['name']!r} configured ({spec.get('transport')} upsert). "
-                "Use /set save to persist."
+                "(/save to keep it)"
             )
             self._mcp_refresh_connections()
             return SessionLineResult()
@@ -1448,7 +1354,6 @@ class AgentSession:
             reviewer_ollama_model=self.reviewer_ollama_model,
             enabled_tools=et_turn,
             interactive_tool_recovery=True,
-            context_cfg=self.context_cfg,
             print_answer=False,
             max_agent_steps=ms,
             max_agent_steps_web=msw,
@@ -1607,7 +1512,6 @@ class AgentSession:
                     reviewer_ollama_model=self.reviewer_ollama_model,
                     enabled_tools=et_step,
                     interactive_tool_recovery=True,
-                    context_cfg=self.context_cfg,
                     print_answer=False,
                     max_agent_steps=ms,
                     max_agent_steps_web=msw,
@@ -1676,7 +1580,6 @@ class AgentSession:
             reviewer_ollama_model=self.reviewer_ollama_model,
             enabled_tools=et_turn,
             interactive_tool_recovery=True,
-            context_cfg=self.context_cfg,
             max_agent_steps=ms,
             max_agent_steps_web=msw,
             max_tool_calls_web=mtcw,
@@ -1692,6 +1595,11 @@ class AgentSession:
         complete: Optional[Callable[..., list[str]]] = None,
     ) -> None:
         k = key.lower()
+        from agentlib.repl.command_registry import core_command_names
+
+        if k in core_command_names():
+            # Built-in commands are matched first, so the extension's handler would never run.
+            raise ValueError(f"{k} is a built-in command; an extension cannot replace it")
         self._repl_extension_commands[k] = handler
         if complete is not None:
             self._repl_extension_completers[k] = complete
@@ -1843,7 +1751,8 @@ class AgentSession:
                 "Tokens after the first ``--`` following the path are treated as ``/load`` options; "
                 "normalized names appear on ``registry.load_flags`` (e.g. ``--foo-bar`` → ``foo_bar``).\n"
                 "The registry can ``register_command('name', handler)`` for ``/name`` lines and "
-                "``register_help('…')`` to append lines to ``/help``.\n"
+                "``register_help('…')`` to append lines to ``/help``, and "
+                "``register_settings(ID, defaults)`` to add settings (``/set ID.NAME VALUE``).\n"
                 "Return ``None``, a single str, or a list of str lines to run via ``execute_line`` after loading.\n\n"
                 "Documentation for a specific file (does not register the extension):\n"
                 "  /load FILE.py --help     or  /load FILE.py -h\n"
@@ -2130,112 +2039,6 @@ class AgentSession:
         if sub == "start_log":
             return self._context_start_log_path(path)
         sink_print_compat("/context load|save|start_log FILE")
-        return SessionLineResult()
-
-    def _cmd_primary_request_options(self, toks: list[str]) -> SessionLineResult:
-        """`/set primary request_options …` — sampling / generation knobs persisted under ``primary_llm.request_options``."""
-        pp = self.primary_profile
-
-        def usage() -> None:
-            sink_print_compat(
-                "Usage:\n"
-                "  /set primary request_options show\n"
-                "  /set primary request_options clear\n"
-                "  /set primary request_options set <name> <value>\n"
-                "  /set primary request_options unset <name>\n"
-                '  /set primary request_options merge \'{"temperature": 0.7}\'\n'
-                "  /set primary request_options replace '{…}'    (whole map)\n\n"
-                "Values for ``set``: numbers, true/false, JSON literals, or plain text.\n"
-                "Ollama: merged into chat ``options``. Hosted: merged into chat/completions body.\n"
-                "Use /set save to persist to ~/.agent.json."
-            )
-
-        sub = "show"
-        if len(toks) >= 4:
-            sub = toks[3].lower()
-
-        ro = pp.request_options
-
-        def ack() -> None:
-            sink_print_compat("Primary request_options updated for this session. Use /set save to persist.")
-
-        if sub in ("help", "-h", "--help"):
-            usage()
-            return SessionLineResult()
-
-        if sub == "show":
-            blob = normalize_request_options_pref(ro)
-            if not blob:
-                sink_print_compat("(Primary request_options is empty.)")
-            else:
-                sink_print_compat(json.dumps(blob, indent=2, sort_keys=True, ensure_ascii=False))
-            return SessionLineResult()
-
-        if sub == "clear":
-            pp.request_options.clear()
-            ack()
-            return SessionLineResult()
-
-        if sub == "unset":
-            if len(toks) < 5:
-                sink_print_compat("Usage: /set primary request_options unset <name>")
-                return SessionLineResult()
-            name = toks[4].strip()
-            ro.pop(name, None)
-            ro.pop(str(name).replace("-", "_"), None)
-            ack()
-            return SessionLineResult()
-
-        if sub == "set":
-            if len(toks) < 6:
-                sink_print_compat("Usage: /set primary request_options set <name> <value>")
-                return SessionLineResult()
-            nk = toks[4].strip()
-            tail = " ".join(toks[5:]).strip()
-            try:
-                ro[nk] = parse_request_option_scalar_value(tail)
-            except Exception as e:
-                sink_print_compat(f"/set primary request_options set: bad value ({e}).")
-                return SessionLineResult()
-            ack()
-            return SessionLineResult()
-
-        if sub in ("merge", "json-merge"):
-            if len(toks) < 5:
-                sink_print_compat('Usage: /set primary request_options merge \'{"temperature": 0.5}\'')
-                return SessionLineResult()
-            blob_text = " ".join(toks[4:]).strip()
-            try:
-                loaded = json.loads(blob_text)
-            except json.JSONDecodeError as e:
-                sink_print_compat(f"/set primary request_options merge: invalid JSON ({e}).")
-                return SessionLineResult()
-            if not isinstance(loaded, dict):
-                sink_print_compat("/set primary request_options merge: JSON must be an object at the root.")
-                return SessionLineResult()
-            norm = normalize_request_options_pref(loaded)
-            pp.request_options = {**pp.request_options, **norm}
-            ack()
-            return SessionLineResult()
-
-        if sub in ("replace", "json-set"):
-            if len(toks) < 5:
-                sink_print_compat('Usage: /set primary request_options replace \'{"temperature": 0.2}\'')
-                return SessionLineResult()
-            blob_text = " ".join(toks[4:]).strip()
-            try:
-                loaded = json.loads(blob_text)
-            except json.JSONDecodeError as e:
-                sink_print_compat(f"/set primary request_options replace: invalid JSON ({e}).")
-                return SessionLineResult()
-            if not isinstance(loaded, dict):
-                sink_print_compat("/set primary request_options replace: JSON must be an object at the root.")
-                return SessionLineResult()
-            pp.request_options = normalize_request_options_pref(loaded)
-            ack()
-            return SessionLineResult()
-
-        usage()
         return SessionLineResult()
 
     def _cmd_last(self, s: str) -> SessionLineResult:
@@ -2574,73 +2377,6 @@ class AgentSession:
         t = (text or "").rstrip("\n")
         return SessionLineResult(output=t)
 
-    def _cmd_show(self, s: str) -> SessionLineResult:
-        _SHOW_USAGE = (
-            "Usage:\n"
-            "  /show model                 Primary LLM in use (Ollama or hosted)\n"
-            "  /show model <name> info     Ollama model details (POST /api/show; local Ollama only)\n"
-            "  /show models                Local Ollama models available on this machine\n"
-            "  /show reviewer              Second-opinion reviewer model\n"
-            "\n"
-            "Settings that already have a show line: /set tools, /set context show, "
-            "/set thinking show, /set system_prompt show, /set prompt_template show, "
-            "/set ollama|openai|agent show"
-        )
-        try:
-            toks = shlex.split(s)
-        except ValueError as e:
-            return self._emit_repl_command_text(f"/show: {e}")
-        if len(toks) < 2 or toks[1].lower() in ("help", "-h", "--help"):
-            return self._emit_repl_command_text(_SHOW_USAGE)
-        if (
-            len(toks) >= 4
-            and toks[1].lower() == "model"
-            and toks[-1].lower() == "info"
-        ):
-            model_name = " ".join(toks[2:-1]).strip()
-            if not model_name:
-                return self._emit_repl_command_text("Usage: /show model <model-name> info")
-            if getattr(self.primary_profile, "backend", "") != "ollama":
-                return self._emit_repl_command_text(
-                    "/show model <name> info only works with local Ollama "
-                    "(primary LLM is not ollama; use /set primary llm ollama …)."
-                )
-            base = (self.settings.get_str(("ollama", "host"), "") or "").strip().rstrip("/")
-            if not base:
-                base = "http://localhost:11434"
-            try:
-                data = fetch_ollama_model_show(
-                    base, model_name, http_post=requests.post, timeout=60
-                )
-                return self._emit_repl_command_text(
-                    json.dumps(data, ensure_ascii=False, indent=2)
-                )
-            except Exception as e:
-                return self._emit_repl_command_text(f"/show model … info error: {e}")
-        sub = toks[1].lower().replace("-", "_")
-        if sub in ("models", "local_models"):
-            try:
-                names = self._fetch_ollama_local_model_names()
-                return self._emit_repl_command_text(
-                    "\n".join(names) if names else "(no models returned)"
-                )
-            except Exception as e:
-                return self._emit_repl_command_text(f"/show models error: {e}")
-        if sub in ("model", "primary", "llm"):
-            return self._emit_repl_command_text(
-                f"Primary LLM: {self._format_session_primary_llm_line(self.primary_profile)}"
-            )
-        if sub in ("reviewer", "second_opinion", "2nd"):
-            return self._emit_repl_command_text(
-                "Second-opinion reviewer: "
-                + self._format_session_reviewer_line(
-                    self.reviewer_hosted_profile, self.reviewer_ollama_model
-                )
-            )
-        return self._emit_repl_command_text(
-            "Unknown /show topic. Try: /show model, /show model <name> info, /show models, or /show reviewer"
-        )
-
     def _cmd_while(self, s: str) -> SessionLineResult:
         try:
             wtoks = shlex.split(s)
@@ -2759,7 +2495,7 @@ class AgentSession:
             if sid2 not in self.skills_map:
                 sink_print_compat(
                     f"/skill reuse: stored skill {sid2!r} is not in the current skill set. "
-                    "Run /skill auto again (check skills_dir / /set save)."
+                    "Run /skill auto again (check skills_dir / /save)."
                 )
                 self.last_reuse_skill_id = None
                 return SessionLineResult()
@@ -2779,7 +2515,7 @@ class AgentSession:
         if sid not in self.skills_map:
             sink_print_compat(
                 f"/skill: unknown skill {sid!r}. "
-                "Run /set save if you changed skills_dir, or check your skills directory."
+                "Run /save if you changed skills_dir, or check your skills directory."
             )
             return SessionLineResult()
         self._run_with_selected_skill(req, sid, source="explicit", selection_rationale="Explicit skill id; model skill selector skipped.")
@@ -2825,7 +2561,7 @@ class AgentSession:
             if sid not in self.skills_map:
                 sink_print_compat(
                     f"/use-skill: unknown skill {sid!r}. "
-                    "Run /set save if you changed skills_dir, or check your skills directory."
+                    "Run /save if you changed skills_dir, or check your skills directory."
                 )
                 return SessionLineResult()
             self._run_with_selected_skill(req, sid, source="explicit", selection_rationale="Explicit skill id; model skill selector skipped.")
@@ -2853,7 +2589,7 @@ class AgentSession:
             if sid2 not in self.skills_map:
                 sink_print_compat(
                     f"/reuse-skill: stored skill {sid2!r} is not in the current skill set. "
-                    "Run /use-skills again (check skills_dir / /set save)."
+                    "Run /use-skills again (check skills_dir / /save)."
                 )
                 self.last_reuse_skill_id = None
                 return SessionLineResult()
@@ -2928,952 +2664,4 @@ class AgentSession:
             sink_print_compat("/save_context FILE  (one snapshot; use /context start_log for auto-save)")
             return SessionLineResult()
         return self._context_snapshot_save_path(path)
-
-    def _cmd_set_extensions(self, toks: list) -> SessionLineResult:
-        """``/set extensions …`` — optional overrides for REPL extensions (persist with ``/set save``)."""
-        if len(toks) < 3:
-            sink_print_compat(
-                "Usage:\n"
-                "  /set extensions show\n"
-                "  /set extensions <id> show\n"
-                "  /set extensions <id> set <key> <value>\n"
-                "  /set extensions <id> unset <key>\n"
-                "Example: /set extensions code_pipeline set fix_attempts_max 5\n"
-                "Valid keys depend on each extension (e.g. ``extensions/code.py`` documents "
-                "``code_pipeline`` keys such as fix_attempts_max, test_command, test_timeout).\n"
-                "Use /set save to persist."
-            )
-            return SessionLineResult()
-        a = toks[2].lower()
-        if a in ("help", "-h", "--help"):
-            sink_print_compat(
-                "Extension settings live under ~/.agent.json in an ``extensions`` object: each "
-                "``<id>`` maps to string/number/bool fields. The shipped ``extensions/code.py`` pipeline "
-                "reads ``code_pipeline``.\n"
-                "Commands: ``/set extensions show``, ``/set extensions code_pipeline show``, "
-                "``… set <key> <value>``, ``… unset <key>``."
-            )
-            return SessionLineResult()
-        if a in ("show", "list"):
-            sink_print_compat(self.settings.extensions_show_all())
-            return SessionLineResult()
-        ext_id = a
-        if not _EXTENSION_ID_RE.match(ext_id):
-            sink_print_compat(
-                f"/set extensions: invalid extension id {ext_id!r} "
-                "(start with a letter; then letters, digits, underscore; max 64 chars)."
-            )
-            return SessionLineResult()
-        if len(toks) < 4:
-            sink_print_compat("Usage: /set extensions <id> show | set <key> <value> | unset <key>")
-            return SessionLineResult()
-        op = toks[3].lower()
-        if op in ("show", "list"):
-            sink_print_compat(self.settings.extensions_show_id(ext_id))
-            return SessionLineResult()
-        if op == "set":
-            if len(toks) < 6:
-                sink_print_compat("Usage: /set extensions <id> set <key> <value>")
-                return SessionLineResult()
-            raw_key = toks[4]
-            val = " ".join(toks[5:])
-            try:
-                sink_print_compat(self.settings.extensions_set_kv(ext_id, raw_key, val))
-            except ValueError as e:
-                sink_print_compat(f"/set extensions: {e}")
-            return SessionLineResult()
-        if op in ("unset", "delete", "clear"):
-            if len(toks) < 5:
-                sink_print_compat("Usage: /set extensions <id> unset <key>")
-                return SessionLineResult()
-            try:
-                sink_print_compat(self.settings.extensions_unset_key(ext_id, toks[4]))
-            except ValueError as e:
-                sink_print_compat(f"/set extensions: {e}")
-            return SessionLineResult()
-        sink_print_compat("Unknown /set extensions subcommand. Try: show | set | unset")
-        return SessionLineResult()
-
-    def _set_tool_or_toolset(self, phrase: str, *, enable: bool) -> bool:
-        """Enable or disable a core/plugin tool id or a plugin toolset by phrase. Returns True if handled."""
-        nm = phrase.strip().lower()
-        if not nm:
-            sink_print_compat("Usage: /set tools <tool or toolset> enable|disable")
-            return True
-        plugin_toolsets = self._registry.plugin_toolsets
-        if nm in plugin_toolsets:
-            if enable:
-                self.enabled_toolsets.add(nm)
-                for tid in self._registry.plugin_tools_for_toolset(nm):
-                    self.enabled_tools.add(tid)
-                sink_print_compat(
-                    f"Toolset enabled: {nm!r} (tools may be routed per request). Use /set save to persist."
-                )
-            else:
-                self.enabled_toolsets.discard(nm)
-                for tid in self._registry.plugin_tools_for_toolset(nm):
-                    self.enabled_tools.discard(tid)
-                sink_print_compat(f"Toolset disabled: {nm!r}. Use /set save to persist.")
-            return True
-        tn = self._registry.normalize_tool_name(phrase)
-        if tn:
-            if enable:
-                self.enabled_tools.add(tn)
-                sink_print_compat(f"Tool enabled: {tn}")
-            else:
-                self.enabled_tools.discard(tn)
-                sink_print_compat(f"Tool disabled: {tn}")
-            return True
-        sink_print_compat(self._registry.format_unknown_tool_hint(phrase))
-        return True
-
-    def _cmd_settings(self, s: str) -> SessionLineResult:
-        try:
-            toks = shlex.split(s)
-        except ValueError as e:
-            sink_print_compat(f"/set: {e}")
-            return SessionLineResult()
-        if len(toks) < 2:
-            sink_print_compat("Usage: /set <topic> ...   (try: /set help)")
-            return SessionLineResult()
-        key = toks[1].lower().replace("-", "_")
-        if key in ("help", "-h", "--help"):
-            sink_print_compat(
-                "Usage:\n"
-                "  /set save\n"
-                "  /set model <ollama-model>   (local Ollama only; for hosted/Grok use /set primary llm hosted …)\n"
-                "  /set enable|disable <feature>   (second_opinion, streaming, show_thinking, verbose, …)\n"
-                "  /set tools <tool|toolset> enable|disable\n"
-                "  /set tools list|reload|describe …\n"
-                "  /set system_prompt ...\n"
-                "  /set prompt_template ...\n"
-                "  /set context ...\n"
-                "  /set thinking ...\n"
-                "  /set ollama|openai|agent show|keys|set|unset\n"
-                "  /set primary llm ollama|hosted …\n"
-                "  /set primary request_options show|set|unset|merge|replace|clear\n"
-                "  /set extensions show | /set extensions <id> show | set | unset …\n"
-                "  /set lock   (permanently freeze settings and MCP for this session)\n"
-            )
-            return SessionLineResult()
-
-        if key == "unlock":
-            sink_print_compat(
-                "There is no /set unlock — settings lock is permanent for this session. "
-                "Start a new session to change configuration."
-            )
-            return SessionLineResult()
-
-        if key == "lock":
-            if self.settings_locked:
-                sink_print_compat("Settings and MCP are already locked for this session.")
-            else:
-                self.settings_locked = True
-                sink_print_compat(
-                    "Settings and MCP configuration locked for this session "
-                    "(permanent; use a new session to reconfigure)."
-                )
-            return SessionLineResult()
-
-        if self.settings_locked and not self._set_subcommand_read_only(key, toks):
-            blocked = self._reject_if_settings_locked()
-            if blocked is not None:
-                return blocked
-
-        if key == "extensions":
-            return self._cmd_set_extensions(toks)
-
-        # group-backed settings
-        if key in ("ollama", "openai", "agent"):
-            if len(toks) < 3:
-                sink_print_compat(
-                    f"Usage: /set {key} show | keys | set <name> <value> | unset <name>\n"
-                    "  Keys are lowercase (e.g. host, model, api_key). After changing, use /set save."
-                )
-                sink_print_compat(self._settings_group_keys_lines(key))
-                return SessionLineResult()
-            sub = toks[2].lower()
-            if sub in ("show", "list"):
-                try:
-                    sink_print_compat(self._settings_group_show(key))
-                except (ValueError, OSError) as e:
-                    sink_print_compat(f"/set {key} show: {e}")
-                return SessionLineResult()
-            if sub in ("keys", "key", "help"):
-                try:
-                    sink_print_compat(self._settings_group_keys_lines(key))
-                except (ValueError, OSError) as e:
-                    sink_print_compat(f"/set {key} keys: {e}")
-                return SessionLineResult()
-            if sub == "set":
-                if len(toks) < 4:
-                    sink_print_compat(f"Usage: /set {key} set <name> <value (optional, quote spaces with shlex)>")
-                    return SessionLineResult()
-                raw_k = toks[3]
-                value = " ".join(toks[4:]) if len(toks) > 4 else ""
-                try:
-                    msg = self._settings_group_set(key, raw_k, value)
-                except ValueError as e:
-                    sink_print_compat(f"/set {key} set: {e}")
-                    return SessionLineResult()
-                sink_print_compat(msg)
-                if (
-                    key == "agent"
-                    and getattr(self, "_host_app", None) is not None
-                    and raw_k.strip().lower().replace("-", "_") in ("mcp_enabled", "mcp_servers")
-                ):
-                    try:
-                        self._mcp_refresh_connections(connected_msg="[mcp] Reloaded MCP server connections.")
-                    except Exception as e:
-                        sink_print_compat(f"[mcp] reload failed: {e}")
-                return SessionLineResult()
-            if sub in ("unset", "delete", "clear"):
-                if len(toks) < 4:
-                    sink_print_compat(f"Usage: /set {key} unset <name>")
-                    return SessionLineResult()
-                try:
-                    msg = self._settings_group_unset(key, toks[3])
-                except ValueError as e:
-                    sink_print_compat(f"/set {key} unset: {e}")
-                    return SessionLineResult()
-                sink_print_compat(msg)
-                if (
-                    key == "agent"
-                    and getattr(self, "_host_app", None) is not None
-                    and toks[3].strip().lower().replace("-", "_") in ("mcp_enabled", "mcp_servers")
-                ):
-                    try:
-                        self._mcp_refresh_connections(connected_msg="[mcp] Reloaded MCP server connections.")
-                    except Exception as e:
-                        sink_print_compat(f"[mcp] reload failed: {e}")
-                return SessionLineResult()
-            sink_print_compat(f"Unknown /set {key} subcommand. Try: /set {key} show | set | unset | keys")
-            return SessionLineResult()
-
-        if key == "verbose":
-            if len(toks) != 3:
-                sink_print_compat("Usage: /set verbose 0|1|2|3|on|off")
-                return SessionLineResult()
-            tok = toks[2].strip().lower()
-            if tok in ("on", "true", "yes", "y"):
-                self.verbose = 2
-            elif tok in ("off", "false", "no", "n"):
-                self.verbose = 0
-            else:
-                if not tok.isdigit():
-                    sink_print_compat("Usage: /set verbose 0|1|2|3|on|off")
-                    return SessionLineResult()
-                self.verbose = coerce_verbose_level(int(tok, 10))
-            sink_print_compat(self._verbose_ack_message(self.verbose))
-            return SessionLineResult()
-
-        if key == "tools":
-            if len(toks) == 2 or (len(toks) >= 3 and toks[2].lower() in ("list", "ls", "show")):
-                sink_print_compat(self._registry.format_settings_tools_list(self.enabled_tools))
-                plugin_toolsets = self._registry.plugin_toolsets
-                if plugin_toolsets:
-                    lines = ["\nToolsets (plugins):"]
-                    for nm in sorted(plugin_toolsets.keys()):
-                        on = "on" if nm in self.enabled_toolsets else "off"
-                        desc = str((plugin_toolsets.get(nm) or {}).get("description") or "").strip()
-                        lines.append(f"  [{on}] {nm}" + (f" — {desc}" if desc else ""))
-                        tnames = sorted(self._registry.plugin_tools_for_toolset(nm))
-                        for tid in tnames:
-                            td_on = (nm in self.enabled_toolsets) and (tid in self.enabled_tools)
-                            reason = ""
-                            if nm not in self.enabled_toolsets:
-                                reason = " (toolset off)"
-                            elif tid not in self.enabled_tools:
-                                reason = " (tool disabled)"
-                            lines.append(f"       - {'on' if td_on else 'off'} {tid}{reason}")
-                    lines.append("Enable:  /set tools <tool or toolset> enable   (e.g. /set tools web search enable)")
-                    lines.append("Disable: /set tools <tool or toolset> disable")
-                    lines.append("Reload plugins:    /set tools reload")
-                    lines.append("Describe:          /set tools describe <tool-id>")
-                    sink_print_compat("\n".join(lines))
-                return SessionLineResult()
-            _tool_actions = frozenset({"enable", "disable", "on", "off"})
-            if len(toks) >= 4 and toks[2].lower() in _tool_actions:
-                phrase = " ".join(toks[3:])
-                self._set_tool_or_toolset(phrase, enable=toks[2].lower() in ("enable", "on"))
-                return SessionLineResult()
-            if len(toks) >= 4 and toks[-1].lower() in _tool_actions:
-                phrase = " ".join(toks[2:-1])
-                self._set_tool_or_toolset(phrase, enable=toks[-1].lower() in ("enable", "on"))
-                return SessionLineResult()
-            if len(toks) >= 3 and toks[2].lower() in ("reload", "refresh"):
-                self._registry.load_plugin_toolsets(self.tools_dir)
-                self._registry.register_aliases()
-                if getattr(self, "_host_app", None) is not None:
-                    try:
-                        self._mcp_refresh_connections(announce=False)
-                    except Exception:
-                        pass
-                sink_print_compat(
-                    f"Reloaded plugin toolsets from {self.tools_dir!r}. "
-                    "If MCP is enabled, resync runs in the background."
-                )
-                return SessionLineResult()
-            if len(toks) >= 4 and toks[2].lower() in ("describe", "desc", "help"):
-                tid = toks[3].strip()
-                if not tid:
-                    sink_print_compat("Usage: /set tools describe <tool-id>")
-                    return SessionLineResult()
-                nm = tid.strip().lower()
-                plugin_toolsets = self._registry.plugin_toolsets
-                if nm in plugin_toolsets:
-                    rec = plugin_toolsets.get(nm) or {}
-                    desc = str(rec.get("description") or "").strip()
-                    sink_print_compat(f"Toolset: {nm}\nDescription: {desc if desc else '(none)'}")
-                    sink_print_compat("Tools:")
-                    for one in sorted(self._registry.plugin_tools_for_toolset(nm)):
-                        sink_print_compat("  - " + one)
-                    return SessionLineResult()
-                sink_print_compat(self._registry.describe_tool_call_contract(tid))
-                return SessionLineResult()
-            sink_print_compat(
-                "Usage: /set tools [list] | <tool or toolset> enable|disable | reload | describe <id>"
-            )
-            return SessionLineResult()
-
-        if key == "system_prompt":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage:\n"
-                    "  /set system_prompt show\n"
-                    "  /set system_prompt reset\n"
-                    "  /set system_prompt pin\n"
-                    "  /set system_prompt file <path>\n"
-                    "  /set system_prompt save <path>\n"
-                    "  /set system_prompt <text>\n"
-                )
-                return SessionLineResult()
-            sub = toks[2].lower()
-            if sub == "show":
-                body = agent_prompts.effective_system_instruction_text_for_tools(
-                    self.session_system_prompt,
-                    frozenset(self.enabled_tools),
-                    tool_call_mode=self.settings.get_str(
-                        ("agent", "tool_call_mode"), DEFAULT_TOOL_CALL_MODE
-                    ),
-                    primary_profile=self.primary_profile,
-                    include_second_opinion=bool(
-                        self.second_opinion_on
-                        or (
-                            self.reviewer_hosted_profile is not None
-                            and getattr(self.reviewer_hosted_profile, "backend", "") == "hosted"
-                            and (getattr(self.reviewer_hosted_profile, "api_key", "") or "").strip()
-                        )
-                        or (
-                            self.cloud_ai_enabled
-                            and bool(self.settings.get_str(("openai", "api_key"), "").strip())
-                        )
-                    ),
-                )
-                sink_print_compat(f"Effective system prompt ({len(body)} chars):\n{body}")
-                if self.session_system_prompt_path:
-                    sink_print_compat(f"(File-backed: {self.session_system_prompt_path!r})")
-                elif self.session_system_prompt is not None:
-                    sink_print_compat("(Session inline override.)")
-                else:
-                    sink_print_compat("(Built-in default.)")
-                return SessionLineResult()
-            if sub in ("pin", "snapshot"):
-                body = agent_prompts.effective_system_instruction_text_for_tools(
-                    self.session_system_prompt,
-                    frozenset(self.enabled_tools),
-                    tool_call_mode=self.settings.get_str(
-                        ("agent", "tool_call_mode"), DEFAULT_TOOL_CALL_MODE
-                    ),
-                    primary_profile=self.primary_profile,
-                )
-                self.session_system_prompt = body
-                self.session_system_prompt_path = None
-                self.session_prompt_template = None
-                self._system_prompt_explicit = True
-                sink_print_compat(
-                    f"System prompt pinned for this session ({len(body)} chars). "
-                    "Use /set save to persist to ~/.agent.json."
-                )
-                return SessionLineResult()
-            if sub in ("reset", "default"):
-                self.session_system_prompt = None
-                self.session_system_prompt_path = None
-                self._system_prompt_explicit = False
-                sink_print_compat("System prompt reset to built-in default for this session.")
-                return SessionLineResult()
-            if sub == "file":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set system_prompt file <path>")
-                    return SessionLineResult()
-                path = os.path.expanduser(" ".join(toks[3:]).strip())
-                try:
-                    with open(path, "r", encoding="utf-8") as f:
-                        body = f.read()
-                except OSError as e:
-                    sink_print_compat(f"/set system_prompt file: {e}")
-                    return SessionLineResult()
-                if not body.strip():
-                    sink_print_compat("File is empty.")
-                    return SessionLineResult()
-                self.session_system_prompt = body
-                self.session_system_prompt_path = os.path.abspath(path)
-                self.session_prompt_template = None
-                self._system_prompt_explicit = True
-                sink_print_compat(
-                    f"System prompt loaded from {path!r} ({len(body)} chars). "
-                    "/set save will store this path in ~/.agent.json."
-                )
-                return SessionLineResult()
-            if sub == "save":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set system_prompt save <path>")
-                    return SessionLineResult()
-                path = os.path.expanduser(" ".join(toks[3:]).strip())
-                body = agent_prompts.effective_system_instruction_text_for_tools(
-                    self.session_system_prompt,
-                    frozenset(self.enabled_tools),
-                    tool_call_mode=self.settings.get_str(
-                        ("agent", "tool_call_mode"), DEFAULT_TOOL_CALL_MODE
-                    ),
-                    primary_profile=self.primary_profile,
-                )
-                try:
-                    parent = os.path.dirname(path)
-                    if parent and not os.path.isdir(parent):
-                        os.makedirs(parent, exist_ok=True)
-                    with open(path, "w", encoding="utf-8") as f:
-                        f.write(body)
-                except OSError as e:
-                    sink_print_compat(f"/set system_prompt save: {e}")
-                    return SessionLineResult()
-                sink_print_compat(f"Wrote system prompt ({len(body)} chars) to {path!r}.")
-                return SessionLineResult()
-            phrase = " ".join(toks[2:])
-            if not phrase.strip():
-                sink_print_compat("Usage: /set system_prompt <non-empty one-line text>")
-                return SessionLineResult()
-            self.session_system_prompt = phrase
-            self.session_system_prompt_path = None
-            self.session_prompt_template = None
-            self._system_prompt_explicit = True
-            sink_print_compat(
-                f"System prompt set inline ({len(phrase)} chars). "
-                "/set save will store the text in ~/.agent.json."
-            )
-            return SessionLineResult()
-
-        if key in ("prompt_template", "prompt_templates", "prompt"):
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage:\n"
-                    "  /set prompt_template list\n"
-                    "  /set prompt_template show\n"
-                    "  /set prompt_template use <name>\n"
-                    "  /set prompt_template default <name>\n"
-                    "  /set prompt_template set <name> <text>\n"
-                    "  /set prompt_template delete <name>\n"
-                )
-                return SessionLineResult()
-            sub = toks[2].lower()
-            if sub in ("help", "-h", "--help", "explain"):
-                sink_print_compat("Try: /set prompt_template list")
-                return SessionLineResult()
-            if sub == "list":
-                names = sorted(self.prompt_templates.keys())
-                if not names:
-                    sink_print_compat("(no prompt templates)")
-                    return SessionLineResult()
-                for nm in names:
-                    obj = self.prompt_templates.get(nm) or {}
-                    desc = str(obj.get("description") or "").strip() if isinstance(obj, dict) else ""
-                    mark = ""
-                    if self.session_prompt_template == nm:
-                        mark = " *active*"
-                    elif self.template_default == nm:
-                        mark = " (default)"
-                    line = f"- {nm}{mark}"
-                    if desc:
-                        line += f": {desc}"
-                    sink_print_compat(line)
-                return SessionLineResult()
-            if sub == "show":
-                active = self.session_prompt_template or self.template_default
-                body = agent_prompts.resolve_prompt_template_text(active, self.prompt_templates) or ""
-                sink_print_compat(f"Active template: {active!r}\nPrompt ({len(body)} chars):\n{body}")
-                return SessionLineResult()
-            if sub in ("use", "select"):
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set prompt_template use <name>")
-                    return SessionLineResult()
-                nm = toks[3].strip()
-                if nm not in self.prompt_templates:
-                    sink_print_compat(f"Unknown template {nm!r}. Try: /set prompt_template list")
-                    return SessionLineResult()
-                resolved = agent_prompts.resolve_prompt_template_text(nm, self.prompt_templates)
-                if not resolved:
-                    sink_print_compat(f"Template {nm!r} has no usable text/path.")
-                    return SessionLineResult()
-                self.session_system_prompt = resolved
-                self.session_system_prompt_path = None
-                self.session_prompt_template = nm
-                # Selecting a prompt template is not a system_prompt override; it should not be persisted
-                # as a system_prompt snapshot unless the user explicitly pins/sets it.
-                self._system_prompt_explicit = False
-                sink_print_compat(f"Using prompt template {nm!r} for this session.")
-                return SessionLineResult()
-            if sub == "default":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set prompt_template default <name>")
-                    return SessionLineResult()
-                nm = toks[3].strip()
-                if nm not in self.prompt_templates:
-                    sink_print_compat(f"Unknown template {nm!r}. Try: /set prompt_template list")
-                    return SessionLineResult()
-                self.template_default = nm
-                self._prompt_template_default_explicit = True
-                sink_print_compat(f"Default prompt template set to {nm!r} (use /set save to persist).")
-                return SessionLineResult()
-            if sub == "set":
-                if len(toks) < 5:
-                    sink_print_compat("Usage: /set prompt_template set <name> <text>")
-                    return SessionLineResult()
-                nm = toks[3].strip()
-                text = " ".join(toks[4:]).strip()
-                if not nm:
-                    sink_print_compat("Template name must be non-empty.")
-                    return SessionLineResult()
-                if not text:
-                    sink_print_compat("Template text must be non-empty.")
-                    return SessionLineResult()
-                cur = self.prompt_templates.get(nm) or {}
-                desc = str(cur.get("description") or "") if isinstance(cur, dict) else ""
-                self.prompt_templates[nm] = {"kind": "overlay", "description": desc, "text": text}
-                self._prompt_templates_explicit = True
-                sink_print_compat(f"Template {nm!r} set/updated (overlay). Use /set save to persist.")
-                return SessionLineResult()
-            if sub in ("delete", "del", "rm", "remove"):
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set prompt_template delete <name>")
-                    return SessionLineResult()
-                nm = toks[3].strip()
-                on_disk = os.path.join(self.prompt_templates_dir, f"{nm}.json")
-                if os.path.isfile(on_disk):
-                    sink_print_compat(
-                        "Refusing to delete a template that exists as a file on disk in "
-                        f"the configured prompt_templates_dir ({self.prompt_templates_dir!r}). "
-                        "You can override it in ~/.agent.json with a same-named entry."
-                    )
-                    return SessionLineResult()
-                if nm not in self.prompt_templates:
-                    sink_print_compat(f"Unknown template {nm!r}.")
-                    return SessionLineResult()
-                self.prompt_templates.pop(nm, None)
-                if self.session_prompt_template == nm:
-                    self.session_prompt_template = None
-                self._prompt_templates_explicit = True
-                sink_print_compat(f"Deleted template {nm!r}. Use /set save to persist.")
-                return SessionLineResult()
-            sink_print_compat("Unknown subcommand. Try: /set prompt_template list")
-            return SessionLineResult()
-
-        if key in ("context", "context_manager", "context_window"):
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage:\n"
-                    "  /set context show\n"
-                    "  /set context on|off\n"
-                    "  /set context tokens <n>\n"
-                    "  /set context trigger <0..1>\n"
-                    "  /set context target <0..1>\n"
-                    "  /set context keep_tail <n>\n"
-                )
-                return SessionLineResult()
-            sub = toks[2].lower()
-            if sub == "show":
-                sink_print_compat(
-                    "Context manager (prefs; env vars may override):\n"
-                    f"  enabled: {bool(self.context_cfg.get('enabled', True))}\n"
-                    f"  tokens: {self.context_cfg.get('tokens', 0)}  (0 = auto per backend)\n"
-                    f"  trigger_frac: {self.context_cfg.get('trigger_frac', 0.75)}\n"
-                    f"  target_frac: {self.context_cfg.get('target_frac', 0.55)}\n"
-                    f"  keep_tail_messages: {self.context_cfg.get('keep_tail_messages', 12)}\n"
-                )
-                return SessionLineResult()
-            if sub in ("on", "enable", "enabled", "true"):
-                self.context_cfg["enabled"] = True
-                sink_print_compat("Context manager enabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if sub in ("off", "disable", "disabled", "false"):
-                self.context_cfg["enabled"] = False
-                sink_print_compat("Context manager disabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if sub == "tokens":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set context tokens <n>")
-                    return SessionLineResult()
-                try:
-                    n = int(toks[3], 10)
-                except ValueError:
-                    sink_print_compat("tokens must be an integer.")
-                    return SessionLineResult()
-                if n < 0:
-                    n = 0
-                self.context_cfg["tokens"] = n
-                sink_print_compat(f"context tokens set to {n} (0 = auto). Use /set save to persist.")
-                return SessionLineResult()
-            if sub == "trigger":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set context trigger <0..1>")
-                    return SessionLineResult()
-                try:
-                    x = float(toks[3])
-                except ValueError:
-                    sink_print_compat("trigger must be a number.")
-                    return SessionLineResult()
-                self.context_cfg["trigger_frac"] = max(0.05, min(0.95, x))
-                sink_print_compat(f"trigger_frac set to {self.context_cfg['trigger_frac']}. Use /set save to persist.")
-                return SessionLineResult()
-            if sub == "target":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set context target <0..1>")
-                    return SessionLineResult()
-                try:
-                    x = float(toks[3])
-                except ValueError:
-                    sink_print_compat("target must be a number.")
-                    return SessionLineResult()
-                cur_tr = float(self.context_cfg.get("trigger_frac", 0.75))
-                self.context_cfg["target_frac"] = max(0.05, min(cur_tr, x))
-                sink_print_compat(f"target_frac set to {self.context_cfg['target_frac']}. Use /set save to persist.")
-                return SessionLineResult()
-            if sub in ("keep_tail", "keep", "tail"):
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set context keep_tail <n>")
-                    return SessionLineResult()
-                try:
-                    n = int(toks[3], 10)
-                except ValueError:
-                    sink_print_compat("keep_tail must be an integer.")
-                    return SessionLineResult()
-                self.context_cfg["keep_tail_messages"] = max(4, n)
-                sink_print_compat(
-                    f"keep_tail_messages set to {self.context_cfg['keep_tail_messages']}. Use /set save to persist."
-                )
-                return SessionLineResult()
-            sink_print_compat("Unknown subcommand. Try: /set context show")
-            return SessionLineResult()
-
-        if key == "save":
-            full_snapshot = False
-            if len(toks) == 3 and toks[2].strip().lower() == "full":
-                full_snapshot = True
-            elif any(t.strip().lower() == "--full" for t in toks[2:]):
-                full_snapshot = True
-            elif len(toks) != 2:
-                sink_print_compat("Usage: /set save [full|--full]")
-                return SessionLineResult()
-            try:
-                payload = self._build_agent_prefs_payload(
-                    primary_profile=self.primary_profile,
-                    second_opinion_on=self.second_opinion_on,
-                    cloud_ai_enabled=self.cloud_ai_enabled,
-                    enabled_tools=self.enabled_tools,
-                    enabled_toolsets=self.enabled_toolsets,
-                    reviewer_hosted_profile=self.reviewer_hosted_profile,
-                    reviewer_ollama_model=self.reviewer_ollama_model,
-                    session_save_path=self.session_save_path,
-                    system_prompt_override=(
-                        self.session_system_prompt if self._system_prompt_explicit else None
-                    ),
-                    system_prompt_path_override=(
-                        self.session_system_prompt_path if self._system_prompt_explicit else None
-                    ),
-                    prompt_templates=self.prompt_templates if self._prompt_templates_explicit else None,
-                    prompt_template_default=self.template_default if self._prompt_template_default_explicit else None,
-                    context_manager=self.context_cfg,
-                    verbose_level=self.verbose,
-                    full_snapshot=full_snapshot,
-                )
-                self._write_agent_prefs_file(payload)
-            except OSError as e:
-                sink_print_compat(f"/set save error: {e}")
-                return SessionLineResult()
-            sink_print_compat(f"Saved settings to {self._agent_prefs_path()!r}.")
-            return SessionLineResult()
-
-        if key == "model":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage: /set model <ollama-model-name>\n"
-                    "  Sets the local Ollama tag stored in ollama.model (when primary LLM is Ollama).\n"
-                    "  For an OpenAI-compatible hosted API (xAI Grok, etc.), switch primary:\n"
-                    "    /set primary llm hosted <base_url> <model> [api_key]\n"
-                    "  Example (xAI): /set primary llm hosted https://api.x.ai/v1 grok-2-latest <key>\n"
-                    "  (base_url should include /v1 — requests go to {base_url}/chat/completions.)\n"
-                    "  To switch back to local Ollama as the primary LLM:\n"
-                    "    /set primary llm ollama\n"
-                    "  Then pick the local model tag (persist with /set save):\n"
-                    "    /set model <ollama-model-name>"
-                )
-                return SessionLineResult()
-            name = toks[2].strip()
-            if not name:
-                sink_print_compat(
-                    "Usage: /set model <ollama-model-name>\n"
-                    "  Sets the local Ollama tag stored in ollama.model (when primary LLM is Ollama).\n"
-                    "  For an OpenAI-compatible hosted API (xAI Grok, etc.), switch primary:\n"
-                    "    /set primary llm hosted <base_url> <model> [api_key]\n"
-                    "  Example (xAI): /set primary llm hosted https://api.x.ai/v1 grok-2-latest <key>\n"
-                    "  (base_url should include /v1 — requests go to {base_url}/chat/completions.)\n"
-                    "  To switch back to local Ollama as the primary LLM:\n"
-                    "    /set primary llm ollama\n"
-                    "  Then pick the local model tag (persist with /set save):\n"
-                    "    /set model <ollama-model-name>"
-                )
-                return SessionLineResult()
-            self._settings_set(("ollama", "model"), name)
-            sink_print_compat(f"ollama.model set to {name!r}. Use /set save to persist.")
-            return SessionLineResult()
-
-        if key == "enable":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage: /set enable <feature>\n"
-                    "  Examples: /set enable second_opinion   /set enable show_thinking\n"
-                    "  Tools: /set tools <tool or phrase> enable   (see /set tools)"
-                )
-                return SessionLineResult()
-            phrase = " ".join(toks[2:])
-            if self._registry.normalize_tool_name(phrase):
-                self._set_tool_or_toolset(phrase, enable=True)
-                return SessionLineResult()
-            feat = self._registry.canonicalize_user_tool_phrase(phrase)
-            if feat == "second_opinion":
-                self.second_opinion_on = True
-                sink_print_compat("second_opinion enabled for this session.")
-                return SessionLineResult()
-            if feat in _DISPLAY_FEATURES:
-                self._settings_set(("agent", feat), True)
-                sink_print_compat(f"{feat} enabled ({_DISPLAY_FEATURES[feat]}). Use /set save to persist.")
-                return SessionLineResult()
-            if feat in (
-                "native_tool_calls",
-                "native_tools",
-                "ollama_native_tools",
-                "tool_call_mode_native",
-            ):
-                self._settings_set(("agent", "tool_call_mode"), "native")
-                sink_print_compat(
-                    "tool_call_mode set to native for this session (Ollama tools API, Phase 1). Use /set save to persist."
-                )
-                return SessionLineResult()
-            if feat == "verbose":
-                self.verbose = 2
-                sink_print_compat(self._verbose_ack_message(self.verbose))
-                return SessionLineResult()
-            sink_print_compat(self._registry.format_unknown_tool_hint(phrase))
-            return SessionLineResult()
-
-        if key == "disable":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage: /set disable <feature>\n"
-                    "  Examples: /set disable second_opinion   /set disable show_thinking\n"
-                    "  Tools: /set tools <tool or phrase> disable   (see /set tools)"
-                )
-                return SessionLineResult()
-            phrase = " ".join(toks[2:])
-            if self._registry.normalize_tool_name(phrase):
-                self._set_tool_or_toolset(phrase, enable=False)
-                return SessionLineResult()
-            feat = self._registry.canonicalize_user_tool_phrase(phrase)
-            if feat == "second_opinion":
-                self.second_opinion_on = False
-                sink_print_compat("second_opinion disabled for this session.")
-                return SessionLineResult()
-            if feat in _DISPLAY_FEATURES:
-                self._settings_set(("agent", feat), False)
-                sink_print_compat(f"{feat} disabled. Use /set save to persist.")
-                return SessionLineResult()
-            if feat == "verbose":
-                self.verbose = 0
-                sink_print_compat(self._verbose_ack_message(self.verbose))
-                return SessionLineResult()
-            sink_print_compat(self._registry.format_unknown_tool_hint(phrase))
-            return SessionLineResult()
-
-        if key == "tool_call_mode":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage:\n"
-                    "  /set tool_call_mode show\n"
-                    "  /set tool_call_mode json|native\n"
-                    "Notes:\n"
-                    "  - native (default): Ollama tools API for Phase 1 core tools; auto-fallback to json if unusable.\n"
-                    "  - json: agent JSON in message content (Ollama format: json).\n"
-                    "  - Hosted primary LLM still uses JSON mode (Phase 2).\n"
-                    "  - Use /set save to persist.\n"
-                )
-                return SessionLineResult()
-            from agentlib.llm.calls import normalize_tool_call_mode
-            from agentlib.llm.tool_schemas import NATIVE_PHASE1_TOOL_IDS
-
-            sub = toks[2].lower()
-            if sub == "show":
-                mode = normalize_tool_call_mode(
-                    self.settings.get_str(("agent", "tool_call_mode"), DEFAULT_TOOL_CALL_MODE)
-                )
-                tools = ", ".join(sorted(NATIVE_PHASE1_TOOL_IDS))
-                return self._emit_repl_command_text(
-                    f"tool_call_mode: {mode}; native Phase 1 tools: {tools}\n"
-                    "Progress lines tag tool transport: [native] (Ollama tool_calls API) vs [json] (content/thinking JSON)."
-                )
-            if sub in ("json", "legacy", "content"):
-                self._settings_set(("agent", "tool_call_mode"), "json")
-                sink_print_compat(
-                    "tool_call_mode set to json for this session. Use /set save to persist."
-                )
-                return SessionLineResult()
-            if sub in ("native", "tools", "ollama"):
-                self._settings_set(("agent", "tool_call_mode"), "native")
-                sink_print_compat(
-                    "tool_call_mode set to native (Ollama tools API, Phase 1 core tools). "
-                    "Use /set save to persist."
-                )
-                return SessionLineResult()
-            sink_print_compat("Usage: /set tool_call_mode json|native   (try /set tool_call_mode help)")
-            return SessionLineResult()
-
-        if key == "thinking":
-            if len(toks) < 3:
-                sink_print_compat(
-                    "Usage:\n"
-                    "  /set thinking show\n"
-                    "  /set thinking on|off\n"
-                    "  /set thinking level low|medium|high\n"
-                    "Notes:\n"
-                    "  - This controls the Ollama request `think` field (bool or level string).\n"
-                    "  - Some models ignore booleans and require levels; others support both.\n"
-                    "  - The reasoning is shown while it arrives; /set disable show_thinking hides it.\n"
-                    "  - Use /set save to persist.\n"
-                )
-                return SessionLineResult()
-            sub = toks[2].lower()
-            if sub == "show":
-                think_v = self._ollama_request_think_value()
-                lvl = self._agent_thinking_level()
-                on = self._agent_thinking_enabled_default_false()
-                st = "on" if on else "off"
-                shown = self._show_thinking_enabled()
-                detail = (
-                    f"thinking: {st}; level: {lvl or '(none)'}; "
-                    f"ollama think value: {think_v!r}; show_thinking: {shown}"
-                )
-                conclusion = (
-                    "Extended thinking is ENABLED for this session "
-                    "(Ollama `think` is active; the reasoning is displayed when show_thinking is on)."
-                    if on
-                    else "Extended thinking is DISABLED for this session "
-                    "(Ollama `think` is off). Reasoning text in chat is not session thinking."
-                )
-                return self._emit_repl_command_text(f"{detail}\n\n{conclusion}")
-            if sub in ("on", "enable", "enabled", "true"):
-                self._settings_set(("agent", "thinking"), True)
-                sink_print_compat("thinking enabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if sub in ("off", "disable", "disabled", "false"):
-                self._settings_set(("agent", "thinking"), False)
-                self._settings_set(("agent", "thinking_level"), "")
-                sink_print_compat("thinking disabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if sub == "level":
-                if len(toks) < 4:
-                    sink_print_compat("Usage: /set thinking level low|medium|high")
-                    return SessionLineResult()
-                lvl = toks[3].strip().lower()
-                if lvl not in ("low", "medium", "high"):
-                    sink_print_compat("thinking level must be one of: low, medium, high")
-                    return SessionLineResult()
-                self._settings_set(("agent", "thinking_level"), lvl)
-                self._settings_set(("agent", "thinking"), True)
-                sink_print_compat(
-                    f"thinking level set to {lvl!r} for this session. Use /set save to persist."
-                )
-                return SessionLineResult()
-            sink_print_compat("Unknown /set thinking subcommand. Try: /set thinking show | on | off | level …")
-            return SessionLineResult()
-
-        if key == "primary" and len(toks) >= 3 and toks[2].lower() == "request_options":
-            return self._cmd_primary_request_options(toks)
-
-        if key == "primary" and len(toks) >= 4 and toks[2].lower() == "llm":
-            sub = toks[3].lower()
-            if sub == "ollama":
-                kept_ro = preserved_request_options(self.primary_profile)
-                self.primary_profile = self._default_primary_llm_profile()
-                self.primary_profile.request_options = kept_ro
-                sink_print_compat("Primary LLM: local Ollama.")
-            elif sub == "hosted":
-                if len(toks) < 6:
-                    sink_print_compat("Usage: /set primary llm hosted <base_url> <model> [api_key]")
-                    return SessionLineResult()
-                bu, mod = toks[4], toks[5]
-                if not bu.startswith(("http://", "https://")):
-                    sink_print_compat("base_url must start with http:// or https://")
-                    return SessionLineResult()
-                keyval = toks[6] if len(toks) > 6 else ""
-                kept_ro = preserved_request_options(self.primary_profile)
-                self.primary_profile = self._LlmProfile(
-                    backend="hosted",
-                    base_url=bu,
-                    model=mod,
-                    api_key=keyval,
-                )
-                self.primary_profile.request_options = kept_ro
-                if not (keyval or "").strip():
-                    sink_print_compat("Note: api_key is not set; hosted primary calls will fail until it is.")
-                sink_print_compat(
-                    "Primary LLM: hosted OpenAI-compatible API "
-                    f"({self._describe_llm_profile_short(self.primary_profile)})."
-                )
-            else:
-                sink_print_compat("Usage: /set primary llm ollama|hosted …")
-            return SessionLineResult()
-
-        if toks[1].replace("-", "_").lower() == "second_opinion" and len(toks) >= 4 and toks[2].lower() == "llm":
-            sub = toks[3].lower()
-            if sub == "ollama":
-                self.reviewer_hosted_profile = None
-                self.reviewer_ollama_model = toks[4] if len(toks) > 4 else None
-                om = self.reviewer_ollama_model or self._ollama_second_opinion_model()
-                sink_print_compat(f"Second-opinion reviewer: local Ollama, model {om!r}.")
-            elif sub == "hosted":
-                if len(toks) < 6:
-                    sink_print_compat("Usage: /set second_opinion llm hosted <base_url> <model> [api_key]")
-                    return SessionLineResult()
-                bu, mod = toks[4], toks[5]
-                if not bu.startswith(("http://", "https://")):
-                    sink_print_compat("base_url must start with http:// or https://")
-                    return SessionLineResult()
-                keyval = toks[6] if len(toks) > 6 else ""
-                self.reviewer_hosted_profile = self._LlmProfile(
-                    backend="hosted",
-                    base_url=bu,
-                    model=mod,
-                    api_key=keyval,
-                )
-                self.reviewer_ollama_model = None
-                if not (keyval or "").strip():
-                    sink_print_compat("Note: api_key is not set; hosted second opinion will fail until it is.")
-                sink_print_compat(
-                    "Second-opinion reviewer: hosted "
-                    f"({self._describe_llm_profile_short(self.reviewer_hosted_profile)})."
-                )
-            else:
-                sink_print_compat("Usage: /set second_opinion llm ollama|hosted …")
-            return SessionLineResult()
-
-        sink_print_compat("Unknown /set subcommand. Try /help.")
-        return SessionLineResult()
 

@@ -1,6 +1,6 @@
 # Developer guide
 
-The repo ships a thin **`agent.py`** entrypoint; almost all behavior lives in **`agentlib/`** (CLI in `agentlib/app.py`, REPL loop in `agentlib/repl/loop.py`, session and slash commands in `agentlib/session.py`). Data directories include `skills/`, `prompt_templates/`, and optional plugin tools under `tools/`.
+The repo ships a thin **`agent.py`** entrypoint; almost all behavior lives in **`agentlib/`** (CLI in `agentlib/app.py`, REPL loop in `agentlib/repl/loop.py`, session and slash commands in `agentlib/session.py`, the settings commands in `agentlib/settings_commands.py`). Data directories include `skills/`, `prompt_templates/`, and optional plugin tools under `tools/`.
 
 If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and this file when programmers need new facts.
 
@@ -11,9 +11,9 @@ If you change behavior, update **`README.md`**, relevant **`docs/*.md`**, and th
 At a high level the agent runs a loop:
 
 1. Build a **system message** (built-in prompt for the tool-call mode + prompt-template overlay + optional active skill + environment facts). See [Prompts](#prompts).
-2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents). With the default `agent.tool_call_mode: native`, tool schemas go in the request's `tools` field; in `json` mode (and as an automatic fallback when a native reply is unusable) the request uses `format: json`.
+2. Send chat messages to the model (Ollama `/api/chat` by default, or hosted equivalents). With the default `tool_call_mode: native`, tool schemas go in the request's `tools` field; in `json` mode (and as an automatic fallback when a native reply is unusable) the request uses `format: json`.
 3. Normalize the reply — native `tool_calls` or JSON-in-content — into one **agent dict** with `action: "tool_call" | "answer" | "error"` (`agentlib/agent_json.py`).
-4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (refusal-despite-tools, deliverable read-back, and — only with `agent.web_verification` on — the web-verification gates) that can push the model back into the loop.
+4. If a tool is requested, run it, append the tool result back into the message list, and continue. Answers pass through several gates (refusal-despite-tools, deliverable read-back, and — only with `web_verification` on — the web-verification gates) that can push the model back into the loop.
 
 The main pieces:
 
@@ -37,9 +37,9 @@ There is **one** CLI path and **one** place that wires a session:
 
 One `McpCluster` (live connections) per `AgentApp`; discovered tool ids are published process-wide in `agentlib/tools/mcp_registry.py`. All connects go through `AgentApp._mcp_apply`, which builds the new cluster, swaps it in, then closes the old one, under a module-level lock. Entry points:
 
-- `ensure_mcp()` — blocking; a no-op when `agent.mcp_enabled` / `agent.mcp_servers` are unchanged since the last sync. Called for every new session (startup, TUI lanes, `/fork`), so creating a session never restarts running servers.
+- `ensure_mcp()` — blocking; a no-op when `mcp_enabled` / `mcp_servers` are unchanged since the last sync. Called for every new session (startup, TUI lanes, `/fork`), so creating a session never restarts running servers.
 - `sync_mcp()` — blocking; always reconnects.
-- `schedule_mcp_resync()` — background thread; always reconnects (used by `/mcp …` and `/set tools reload`). Rapid calls coalesce via a ticket: only the latest applies.
+- `schedule_mcp_resync()` — background thread; always reconnects (used by `/mcp …` and `/tools reload`). Rapid calls coalesce via a ticket: only the latest applies.
 - `shutdown_mcp()` — closes everything; registered with `atexit` once a cluster exists so stdio subprocesses do not outlive the agent.
 
 After each swap the app reconciles every live session it built (`AgentSession.mcp_reconcile_tools`): vanished `mcp_*` ids are removed, newly discovered ones enabled unless the session opted out or is locked. Status lines go through `AgentApp._mcp_report` — stderr by default, or a host callback installed with `set_mcp_notifier` (`build_embedded_session(mcp_notify=...)`; `agent_tui` writes them to the focused lane's transcript). Never `print` from MCP code paths.
@@ -55,12 +55,12 @@ After each swap the app reconciles every live session it built (`AgentSession.mc
 ### Prompt templates
 
 - Stored as JSON in `prompt_templates/`
-- Selected by `--prompt-template` or `/settings prompt_template ...`
+- Selected by `--prompt-template` or `/template ...`
 - Directory resolution: `AgentApp.resolved_prompt_templates_dir`; loading/merging: `agentlib/prompt_templates_io.py`; name → text: `prompts.resolve_prompt_template_text`.
 
 ### Skills
 
-Skills are JSON files under `skills/` (or prefs `agent.skills_dir` / legacy top-level `skills_dir`; see [Configuration & environment](docs/environment.md)).
+Skills are JSON files under `skills/` (or prefs `skills_dir` / legacy top-level `skills_dir`; see [Configuration & environment](docs/environment.md)).
 
 Each skill can define:
 
@@ -78,7 +78,7 @@ Everything the model is told is built in `agentlib/prompts.py` (system message),
 - **Two built-in prompts, one per transport.** `NATIVE_SYSTEM_INSTRUCTIONS` (default) and `JSON_SYSTEM_INSTRUCTIONS` share the same behaviour rules; only the JSON one explains the `{"action": ...}` protocol. Native-mode text — prompt, nudges, follow-ups — must never show the JSON tool-call shape: small models copy any format they are shown. Tests enforce this.
 - **Tools are described once.** Native mode sends schemas and the system prompt names no tools. JSON mode (and hosted backends) renders the same description + schema into a `Tools:` list. Only enabled tools appear; disabled tools are never mentioned.
 - **Tool-specific guidance goes in that tool's description**, not the base prompt, so it is present only when the tool is.
-- **Templates.** `overlay` templates resolve to `{{default_prompt}}` + their text; the placeholder is expanded per request, so one template works in both modes. `full` templates and `/set system_prompt` text are used as written (JSON mode appends the tool list).
+- **Templates.** `overlay` templates resolve to `{{default_prompt}}` + their text; the placeholder is expanded per request, so one template works in both modes. `full` templates and `/prompt` text are used as written (JSON mode appends the tool list).
 - **System message order:** prompt, tool list (JSON mode), overlay, active skill, `Environment:` (date, OS, working directory, model), and in JSON mode a final "Respond with JSON only" line.
 - **User turns are stored exactly as typed.** `normalize_transcript_messages` strips the `User request:` wrapper from transcripts saved by older versions.
 - **Tool results are sent once.** A native tool call gets a `tool` role message holding only the output. A tool call written as JSON text gets a user message `Result of <tool>: …` plus one line on what to do next.
@@ -90,13 +90,13 @@ Everything the model is told is built in `agentlib/prompts.py` (system message),
 
 ### Tools that need a host: `ask_user`
 
-`ask_user` blocks the turn until the user replies, so it needs a host that can ask. A host calls `session.set_ask_user(fn)` with `fn(question) -> reply`; while no hook is set the turn loop removes the tool from the enabled set, so the model is never offered it (one-shot CLI, piped stdin, plain embedding). The stdin REPL sets it when stdin is a terminal. The TUI sets it per lane: the worker thread posts the question to the lane's chat, the prompt is unlocked for that lane even though it is busy, and the next submitted line is delivered as the reply (`AgentTuiApp._ask_user_bridge`). `agent.max_ask_user` caps questions per turn (0 = unlimited).
+`ask_user` blocks the turn until the user replies, so it needs a host that can ask. A host calls `session.set_ask_user(fn)` with `fn(question) -> reply`; while no hook is set the turn loop removes the tool from the enabled set, so the model is never offered it (one-shot CLI, piped stdin, plain embedding). The stdin REPL sets it when stdin is a terminal. The TUI sets it per lane: the worker thread posts the question to the lane's chat, the prompt is unlocked for that lane even though it is busy, and the next submitted line is delivered as the reply (`AgentTuiApp._ask_user_bridge`). `max_ask_user` caps questions per turn (0 = unlimited).
 
 `task_list` is stateless: it validates and renders the list the model sends and returns it with the next step, so the checklist lives in the transcript.
 
 ### Web verification (opt-in)
 
-`agent.web_verification` (default `false`) turns on the router and its gates: a pre-turn router call (`agentlib/routing.py`), a review of a tool-free first answer (`routing_followups.py`), and holding answers until a search and page fetch succeed. It costs 2–3 extra model calls per turn. With it off, no router calls are made and a tool-free first answer is final; the system prompt alone tells the model to look up changing facts. In tests, `run_main(..., route_web=…)` or `web_verification=True` turns it on.
+`web_verification` (default `false`) turns on the router and its gates: a pre-turn router call (`agentlib/routing.py`), a review of a tool-free first answer (`routing_followups.py`), and holding answers until a search and page fetch succeed. It costs 2–3 extra model calls per turn. With it off, no router calls are made and a tool-free first answer is final; the system prompt alone tells the model to look up changing facts. In tests, `run_main(..., route_web=…)` or `web_verification=True` turns it on.
 
 ## Tools
 
@@ -116,7 +116,7 @@ The model can only call tools in the **effective tool allowlist** for that turn 
 
 ### Plugin toolsets
 
-Plugin toolsets live in `tools/*.py` by default (or prefs `agent.tools_dir` / legacy top-level `tools_dir`; see [Configuration & environment](docs/environment.md)).
+Plugin toolsets live in `tools/*.py` by default (or prefs `tools_dir` / legacy top-level `tools_dir`; see [Configuration & environment](docs/environment.md)).
 
 Each plugin module exports:
 

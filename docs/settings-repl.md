@@ -1,53 +1,140 @@
 ---
-title: Settings in the REPL (/set and /settings)
-description: Topic map for persisted and session preferences; /set help is the live command list.
+title: Settings in the REPL (/set, /show, /reset)
+description: One grammar for every setting, plus /save, /lock, /tools, /prompt and /template.
 ---
 
-# `/set` and `/settings`
+# Settings
 
-**`/settings`** is an alias for **`/set`**. Both enter the same settings dispatcher.
+Three rules cover every settings command.
 
-**Authoritative usage:** run **`/set help`** in the REPL — it tracks the code in `agentlib/session.py` (`_cmd_settings`). This page is a **compact map** so you know where to look; it does not duplicate every error message or edge case.
+1. **A setting is a name with a value.** `/set NAME VALUE` changes it, `/show NAME` prints it, `/reset NAME` puts it back to its default.
+2. **A collection of named things is a noun command with the verb second:** `/tools enable web`, `/template use concise`, `/mcp add …`.
+3. **An action is its own command:** `/save`, `/lock`.
 
-**Agent access:** during a chat turn the model can run most `/set` and `/show` lines via the native tool **`session_command`** (same output you would see in the REPL). Use **`/set thinking show`** for thinking status. Details: **[session-command.md](session-command.md)**.
+Every setting has one name and every command one spelling. Changes last for the current run of the agent until you **`/save`** them to the prefs file (`~/.agent.json`, or the file given with `--config`).
 
-**Config file:** defaults to **`~/.agent.json`** (override with **`--config`**). Most changes apply to the **current session** until you run **`/set save`** (see [Extension settings](extension-settings.md) for `full` / `--full` snapshot mode).
-
----
-
-## Topic overview
-
-| Topic | What it does |
-|--------|----------------|
-| **`/set lock`** | Permanently freeze prefs, tool allowlists, prompts, context manager knobs, and **`/mcp`** wiring **for this session** (read-only **`show`** / **`list`** / **`status`** still work). There is no unlock — start a new session to reconfigure. Forked sessions inherit the parent lock state. |
-| **`/set save`** | Write prefs to disk. Optional **`full`** or **`--full`** for a complete snapshot instead of the default minimal delta. |
-| **`/set model`** | Local **Ollama** model tag (`ollama.model`) when the primary backend is Ollama. For hosted APIs, switch primary first (`/set primary llm hosted …`). |
-| **`/set primary llm`** | **`ollama`** (local) or **`hosted <base_url> <model> [api_key]`** — primary chat backend. Preserves `request_options` where applicable. |
-| **`/set primary request_options`** | Per-primary sampling / generation map: **`show`**, **`clear`**, **`set`**, **`unset`**, **`merge`**, **`replace`** (JSON objects). |
-| **`/set second_opinion llm`** | Reviewer path: **`ollama [model]`** or **`hosted <base_url> <model> [api_key]`**. |
-| **`/set enable`** / **`/set disable`** | Session **features** only: **`second_opinion`**, **`streaming`**, **`show_thinking`**, **`verbose`**. Tool ids still work here but prefer **`/set tools …`**. |
-| **`/set tool_call_mode`** | **`show`**, **`native`** (default — Ollama **`tools`** API), or **`json`** (legacy JSON-in-content tool calls). |
-| **`/set agent set web_verification true\|false`** | **Web verification**, off by default. When on, each turn first asks a router model call whether the request needs the web, a tool-free first answer is sent back for reconsideration, and answers are held until a page has been fetched. More reliable grounding for current-events questions at the cost of 2–3 extra model calls per turn. When off, the model decides for itself when to search. |
-| **`/set agent set max_ask_user <n>`** | Most questions the model may ask you per request with the **`ask_user`** tool. **`0`** (default) means no limit. To stop questions entirely, disable the tool: **`/set tools ask_user disable`**. |
-| **`/set tools`** | **`list`**, **`<tool or toolset> enable|disable`**, **`reload`**, **`describe` `<tool-id>`** (or toolset name). |
-| **`/mcp`** | Model Context Protocol — **`help`**, **`list`**, **`status`**, **`add`** (optional **`--framing ndjson`** for Python SDK stdio), **`remove`**, **`enable`** / **`disable`**, **`reload`**. See [Configuration & environment](environment.md#mcp-model-context-protocol). |
-| **`/set system_prompt`** | **`show`**, **`reset`**, **`pin`** (snapshot effective prompt), **`file`**, **`save`**, or inline text. |
-| **`/set prompt_template`** | **`list`**, **`show`**, **`use`**, **`default`**, **`set`**, **`delete`** — JSON templates under `prompt_templates_dir`. An **`overlay`** template (the default kind) is added after the built-in prompt; a **`full`** template replaces it. In your own prompt text, **`{{default_prompt}}`** expands to the built-in prompt for the active tool-call mode. |
-| **`/set context`** | Context-window manager: **`show`**, **`on`/`off`**, **`tokens`**, **`trigger`**, **`target`**, **`keep_tail`**. Also see **`agent.disable_context_manager`** in prefs ([Configuration & environment](environment.md)). |
-| **`/set thinking`** | Ollama **`think`** field: **`show`**, **`on`/`off`**, **`level low|medium|high`**. Whether the reasoning is displayed is the separate **`show_thinking`** option. |
-| **`/set verbose`** | **`0`–`3`** or **`on`/`off`** — logging / banner verbosity. |
-| **`/set extensions`** | Extension-specific prefs under `extensions.<id>` — see [Extension settings](extension-settings.md). |
-| **`/set ollama`**, **`/set openai`**, **`/set agent`** | **Group** prefs: **`show`**, **`keys`**, **`set <name> <value>`**, **`unset <name>`** (lowercase keys; values parsed as numbers, booleans, JSON, or text). |
+The model can run these commands itself through the **`session_command`** tool: see [session_command](session-command.md).
 
 ---
 
-## Tips
+## `/set`, `/show`, `/reset`
 
-- After changing groups (`ollama`, `openai`, `agent`), tools, templates, or context — run **`/set save`** if you want the JSON file updated.
-- **`/set tools describe <id>`** prints tool contract text when the registry has it (core + plugins).
-- **`streaming`** (on by default): reply text appears while the model writes it. Disable it to see only the finished answer.
-- **`show_thinking`** (on by default): the model's reasoning is displayed when it sends any. **`/set thinking on|off`** decides whether the model is asked to think; this option only decides whether you see it.
-- Unknown **`/set …`** lines end with “Try **`/help`**” from the dispatcher.
+| Command | What it does |
+|---|---|
+| **`/set NAME VALUE`** | Change a setting. Switches take **`on`** or **`off`**. |
+| **`/show`** | The settings that differ from their defaults. |
+| **`/show all`** | Every setting with its value and a one-line description. |
+| **`/show NAME`** | One setting, or a whole group (`/show ollama`, `/show options`, `/show code_pipeline`). |
+| **`/reset NAME`** | Put a setting back to its default. |
+| **`/set help`** | This summary, in the REPL. |
+
+**Tab** completes setting names, and the values of switches and fixed-choice settings.
+
+```text
+/set model qwen3:8b
+/set streaming off
+/set thinking high
+/set max_agent_steps 20
+/show thinking
+/reset max_agent_steps
+/save
+```
+
+### Names
+
+| Form | Belongs to | Examples |
+|---|---|---|
+| `name` | The agent itself | `streaming`, `thinking`, `max_agent_steps`, `web_verification` |
+| `ollama.name`, `openai.name` | A model backend | `ollama.host`, `openai.api_key` |
+| `options.name` | Generation options sent with each request | `options.temperature`, `options.num_ctx` |
+| `ID.name` | A loaded extension | `code_pipeline.fix_attempts_max` |
+
+`/show all` is the full list. The ones used most:
+
+| Setting | Values | Meaning |
+|---|---|---|
+| **`model`** | `NAME`, or `hosted URL MODEL [API_KEY]` | The model that answers: a local Ollama model, or an OpenAI-compatible API. |
+| **`reviewer`** | `off`, `on`, `NAME`, or `hosted URL MODEL [API_KEY]` | The second-opinion model. |
+| **`thinking`** | `off`, `on`, `low`, `medium`, `high` | Ask the model to reason before answering. |
+| **`show_thinking`** | `on`, `off` | Show that reasoning. Separate from `thinking`: the model can think without you seeing it. |
+| **`streaming`** | `on`, `off` | Show reply text while the model writes it; off shows only the finished answer. |
+| **`verbose`** | `0` to `3` | Diagnostic output level. |
+| **`tool_call_mode`** | `native`, `json` | How tools are called: the Ollama tools API, or JSON in the reply. |
+| **`web_verification`** | `on`, `off` | Check before each answer whether it needs the web, and hold it until a page has been read. Costs 2–3 extra model calls per request. |
+| **`max_agent_steps`** | number | Most model calls in one request. |
+| **`max_ask_user`** | number | Most questions the model may ask you per request (`0`: no limit). To stop questions entirely: `/tools disable ask_user`. |
+| **`context_manager`** | `on`, `off` | Summarise older messages when the conversation nears the context window. Tuned by `context_tokens`, `context_trigger`, `context_target`, `context_keep_tail`. |
+| **`search_web_backend`** | `ddg`, `searxng`, `brave` | The web search engine. |
+| **`options.NAME`** | number, `true`/`false`, text | One generation option, for example `/set options.temperature 0.2`. `/reset options` clears them all. |
+
+Some values in the prefs file are owned by another command, so `/set` points you there instead of offering a second way to change them: MCP servers and the MCP switch belong to **`/mcp`**.
+
+---
+
+## `/save` and `/lock`
+
+| Command | What it does |
+|---|---|
+| **`/save`** | Write the settings that differ from the defaults to the prefs file. |
+| **`/save full`** | Write every setting, for diffing or hand editing. |
+| **`/lock`** | Freeze settings, tools, prompts and MCP servers for the rest of this session. Read-only commands still work. There is no unlock; start a new session. Forked sessions inherit the lock. |
+
+---
+
+## `/tools`
+
+| Command | What it does |
+|---|---|
+| **`/tools`** | List the tools and plugin toolsets, with on/off for each. |
+| **`/tools enable NAME`** | Turn a tool or toolset on (`/tools enable browser`, `/tools enable web search`). |
+| **`/tools disable NAME`** | Turn one off. |
+| **`/tools describe NAME`** | What a tool does and the arguments it takes. |
+| **`/tools reload`** | Load the plugin toolsets again, after adding or editing a file. |
+
+See [Core tools](core-tools.md) and [Plugin toolsets](plugin-toolsets.md).
+
+---
+
+## `/prompt`
+
+| Command | What it does |
+|---|---|
+| **`/prompt show`** | The system prompt in effect. |
+| **`/prompt set TEXT`** | Replace it with `TEXT`. |
+| **`/prompt file PATH`** | Replace it with the contents of a file. |
+| **`/prompt save PATH`** | Write the prompt in effect to a file. |
+| **`/prompt pin`** | Freeze the prompt in effect as this session's prompt. |
+| **`/prompt reset`** | Back to the built-in prompt. |
+
+## `/template`
+
+Prompt templates are named prompts kept as JSON files in the templates directory (`prompt_templates_dir`). An **overlay** template (the default kind) is added after the built-in prompt; a **full** template replaces it. In your own text, `{{default_prompt}}` expands to the built-in prompt for the tool-call mode in use.
+
+| Command | What it does |
+|---|---|
+| **`/template list`** | The templates, marking the one in use and the default. |
+| **`/template show`** | The template in use. |
+| **`/template use NAME`** | Use a template for this session. |
+| **`/template default NAME`** | Make a template the default. |
+| **`/template set NAME TEXT`** | Create or replace a template. |
+| **`/template delete NAME`** | Delete a template you created (shipped template files are left alone). |
+
+---
+
+## The prefs file
+
+`/save` writes JSON with one object per group:
+
+```json
+{
+  "version": 4,
+  "agent": { "thinking": "high", "max_agent_steps": 20 },
+  "ollama": { "host": "http://localhost:11434", "model": "qwen3:8b" },
+  "extensions": { "code_pipeline": { "fix_attempts_max": 5 } }
+}
+```
+
+A bare setting name lives under `agent`; `ollama.host` lives under `ollama`; an extension's settings live under `extensions`, keyed by its id. A name the agent does not have is reported at startup and ignored, so a typo or a renamed setting does not fail silently.
 
 ---
 
@@ -55,7 +142,7 @@ description: Topic map for persisted and session preferences; /set help is the l
 
 - [REPL help (`/help`)](help-repl.md)
 - [Configuration & environment](environment.md)
-- [Extension settings (`/set extensions`)](extension-settings.md)
-- [README — Configuration](../README.md#configuration)
+- [Extension settings](extension-settings.md)
+- [MCP](mcp.md) (`/mcp`)
 - [session_command](session-command.md) · [Core tools](core-tools.md) · [Plugin toolsets](plugin-toolsets.md)
-- Implementation: **`agentlib/session.py`** (`_cmd_settings`, `_cmd_set_extensions`, …)
+- Implementation: `agentlib/settings.py` (the settings and their descriptions) and `agentlib/settings_commands.py` (the commands)

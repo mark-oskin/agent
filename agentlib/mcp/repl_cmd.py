@@ -8,11 +8,11 @@ from agentlib.mcp.cluster import sanitize_mcp_server_name
 
 MCP_REPL_HELP = (
     "MCP — Model Context Protocol servers (prefs: agent.mcp_enabled, agent.mcp_servers).\n"
-    "Changes apply in-memory until you run /set save.\n"
+    "Changes last for this run of the agent until you /save.\n"
     "Process-wide: /mcp enable starts shared server connections (one cluster per AgentApp).\n"
     "Per session: when MCP is connected, discovered mcp_* tools are enabled by default in each new session.\n"
     "Use /mcp session off to opt out (fork copies the parent's opt-out and tool set). "
-    "/mcp session on re-enables. /set tools lists MCP tools with on/off per session.\n\n"
+    "/mcp session on re-enables. /tools lists MCP tools with on/off per session.\n\n"
     "Commands:\n"
     "  /mcp help              Show this text\n"
     "  /mcp list              Show mcp_enabled + configured servers (JSON)\n"
@@ -35,8 +35,8 @@ MCP_REPL_HELP = (
     "                         Example:\n"
     "                           /mcp add http demo https://example.com/mcp \\\n"
     "                             --header \"Authorization=Bearer YOUR_TOKEN\"\n\n"
-    "Tool ids look like: mcp_<server>_<tool_name> (see /set tools describe <id>).\n"
-    "Also: /set tools reload refreshes MCP together with plugin toolsets.\n"
+    "Tool ids look like: mcp_<server>_<tool_name> (see /tools describe NAME).\n"
+    "Also: /tools reload refreshes MCP together with plugin toolsets.\n"
 )
 
 

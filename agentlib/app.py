@@ -255,7 +255,7 @@ class AgentApp:
         return names
 
     def ollama_second_opinion_model(self) -> str:
-        return self.settings_get_str(("ollama", "second_opinion_model"), "llama3.2:latest").strip()
+        return self.settings_get_str(("ollama", "reviewer_model"), "llama3.2:latest").strip()
 
     def openai_api_key(self) -> str:
         return self.settings_get_str(("openai", "api_key"), "")
@@ -271,17 +271,18 @@ class AgentApp:
 
     def ollama_request_think_value(self) -> object:
         """
-        Compute Ollama request `think` value with legacy semantics:
-        - If thinking is off, return False even if a stale level is set.
-        - If a level is set and thinking is on, return the level string.
-        - Special-case: for gpt-oss:* models, thinking=True defaults to "medium".
+        The Ollama request ``think`` value for the ``thinking`` setting:
+        ``off`` -> False, ``low``/``medium``/``high`` -> that level, ``on`` -> True
+        (gpt-oss models only take levels, so ``on`` means "medium" for them).
         """
-        thinking_on = bool(self.settings_get_bool(("agent", "thinking"), False))
-        if not thinking_on:
+        raw = self.settings.get(("agent", "thinking"))
+        if isinstance(raw, bool):  # a hand-edited prefs file may hold true/false
+            raw = "on" if raw else "off"
+        mode = str(raw or "off").strip().lower()
+        if mode in ("low", "medium", "high"):
+            return mode
+        if mode != "on":
             return False
-        lvl = self.settings_get_str(("agent", "thinking_level"), "").strip().lower()
-        if lvl:
-            return lvl
         m = self.settings_get_str(("ollama", "model"), "")
         if m.strip().lower().startswith("gpt-oss:"):
             return "medium"
@@ -313,8 +314,22 @@ class AgentApp:
         return prefs.load_agent_prefs()
 
     def apply_prefs(self, prefs_obj: Optional[dict]) -> None:
-        if isinstance(prefs_obj, dict):
-            prefs.apply_prefs_to_settings(self.settings, prefs_obj)
+        if not isinstance(prefs_obj, dict):
+            return
+        unknown = prefs.apply_prefs_to_settings(self.settings, prefs_obj)
+        warned = self.__dict__.setdefault("_warned_unknown_prefs", set())
+        new = [name for name in unknown if name not in warned]
+        if new:
+            # Say so rather than drop them silently: a renamed setting would otherwise just
+            # stop working with no sign of why.
+            warned.update(new)
+            sink_emit(
+                {
+                    "type": "warning",
+                    "text": f"{prefs.agent_prefs_path()}: ignoring settings this version does not "
+                    f"have: {', '.join(new)}. /show all lists the current names.",
+                }
+            )
 
     def session_defaults_from_prefs(self, prefs_obj: Optional[dict]) -> dict:
         return prefs_bootstrap.session_defaults_from_prefs(
@@ -828,12 +843,15 @@ class AgentApp:
         if agent_progress is None and self._cached_turn_deps is not None:
             return self._cached_turn_deps
 
-        def _maybe_compact(messages: list, *, user_query: str, primary_profile, verbose: int, context_cfg=None) -> list:
-            cfg = dict(context_cfg) if isinstance(context_cfg, dict) else {}
-            if int(cfg.get("tokens", 0) or 0) <= 0:
-                # Compact against the window the model really has, not an assumed one.
-                cfg["tokens"] = self.context_window(primary_profile)[0]
-            context_cfg = cfg
+        def _maybe_compact(messages: list, *, user_query: str, primary_profile, verbose: int) -> list:
+            context_cfg = {
+                "enabled": self.settings_get_bool(("agent", "context_manager"), True),
+                # The window the model really has (or agent.context_tokens when set).
+                "tokens": self.context_window(primary_profile)[0],
+                "trigger_frac": self.settings.get_float(("agent", "context_trigger"), 0.75),
+                "target_frac": self.settings.get_float(("agent", "context_target"), 0.55),
+                "keep_tail_messages": self.settings_get_int(("agent", "context_keep_tail"), 12),
+            }
             return maybe_compact_context_window(
                 messages,
                 user_query=user_query,
@@ -1016,7 +1034,7 @@ class AgentApp:
             "\n"
             "Interactive REPL tips:\n"
             "  - Type /help for commands.\n"
-            "  - Use /set ... to view/set config and /set save to persist.\n"
+            "  - /show lists settings, /set NAME VALUE changes one, /save keeps the changes.\n"
             "\n"
             "Web verification (prefs group agent):\n"
             "  web_verification (false)       Ask a router model call whether each request needs the web and\n"
@@ -1336,7 +1354,6 @@ class AgentApp:
         prompt_templates_dir: str,
         skills_dir: str,
         tools_dir: str,
-        context_cfg: Optional[dict],
         system_prompt_override: Optional[str],
         system_prompt_path: Optional[str],
         session_prompt_template: Optional[str],
@@ -1368,7 +1385,6 @@ class AgentApp:
             prompt_templates_dir=prompt_templates_dir,
             skills_dir=skills_dir,
             tools_dir=tools_dir,
-            context_cfg=context_cfg if isinstance(context_cfg, dict) else {},
             system_prompt_override=system_prompt_override,
             system_prompt_path=system_prompt_path,
             session_prompt_template=session_prompt_template,
@@ -1406,10 +1422,6 @@ class AgentApp:
             ),
             write_agent_prefs_file=prefs.write_agent_prefs_file,
             agent_prefs_path=prefs.agent_prefs_path,
-            settings_group_keys_lines=self.settings.group_keys_lines,
-            settings_group_show=self.settings.group_show,
-            settings_group_set=self.settings.group_set,
-            settings_group_unset=self.settings.group_unset,
             settings_get=self.settings.get,
             settings_set=self.settings.set,
             LlmProfile_cls=LlmProfile,
@@ -1417,8 +1429,6 @@ class AgentApp:
             describe_llm_profile_short=self.describe_llm_profile_short,
             ollama_second_opinion_model=self.ollama_second_opinion_model,
             ollama_request_think_value=self.ollama_request_think_value,
-            agent_thinking_level=lambda: self.settings_get_str(("agent", "thinking_level"), ""),
-            agent_thinking_enabled_default_false=lambda: self.settings_get_bool(("agent", "thinking"), False),
             show_thinking_enabled=lambda: self.settings_get_bool(("agent", "show_thinking"), True),
             verbose_ack_message=self.verbose_ack_message,
             parse_while_repl_tokens=parse_while_repl_tokens,
@@ -1476,7 +1486,6 @@ class AgentApp:
             prompt_templates_dir=st.get("prompt_templates_dir") or self.resolved_prompt_templates_dir(),
             skills_dir=st.get("skills_dir") or self.resolved_skills_dir(),
             tools_dir=st.get("tools_dir") or self.resolved_tools_dir(),
-            context_cfg=st.get("context_manager"),
             system_prompt_override=session_system_prompt,
             system_prompt_path=session_system_prompt_path,
             session_prompt_template=session_prompt_template,
@@ -1692,7 +1701,6 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
         reviewer_ollama_model=reviewer_ollama_model,
         enabled_tools=frozenset(enabled_tools),
         interactive_tool_recovery=bool(sys.stdin.isatty() and sys.stdout.isatty()),
-        context_cfg=st.get("context_manager"),
         print_answer=False,
         max_agent_steps=lb_ms,
         max_agent_steps_web=lb_msw,

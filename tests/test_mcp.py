@@ -135,9 +135,9 @@ def test_mcp_registry_install_disabled():
     assert len(mcp_registry.all_ids()) == 0
 
 
-def test_settings_group_set_mcp_servers_json():
+def test_mcp_servers_setting_parses_json():
     s = AgentSettings.defaults()
-    s.group_set("agent", "mcp_servers", '[{"name":"demo","transport":"http","url":"http://127.0.0.1:9/x"}]')
+    s.set_from_text("mcp_servers", '[{"name":"demo","transport":"http","url":"http://127.0.0.1:9/x"}]')
     raw = s.get(("agent", "mcp_servers"))
     assert isinstance(raw, list) and raw[0]["name"] == "demo"
 

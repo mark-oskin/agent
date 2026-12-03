@@ -254,7 +254,6 @@ def run_agent_conversation_turn(
     reviewer_ollama_model: Optional[str] = None,
     enabled_tools: Optional[AbstractSet[str]] = None,
     interactive_tool_recovery: bool = False,
-    context_cfg: Optional[dict] = None,
     print_answer: bool = True,
     max_agent_steps: int = 30,
     max_agent_steps_web: int = 15,
@@ -313,7 +312,6 @@ def run_agent_conversation_turn(
             user_query=user_query,
             primary_profile=primary_profile,
             verbose=verbose,
-            context_cfg=context_cfg,
         )
         native_transport = tool_transport_uses_native(
             tool_call_mode=tool_call_mode, primary_profile=primary_profile

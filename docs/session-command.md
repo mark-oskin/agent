@@ -21,19 +21,20 @@ The tool result is the command’s **full printed output** plus any structured `
 
 | User question | Typical `command` |
 |---------------|-------------------|
-| Is thinking on? | `/set thinking show` |
+| Is thinking on? | `/show thinking` |
 | Which models are installed? | `/show models` |
 | What LLM is primary? | `/show model` |
-| List tools / toolsets | `/set tools list` |
-| Inspect prefs group | `/set agent show` · `/set ollama show` |
+| List tools / toolsets | `/tools` |
+| Turn a tool off | `/tools disable NAME` |
+| What settings are changed? | `/show` (or `/show all`, `/show NAME`) |
 | Turn thinking off | `/set thinking off` |
-| Enable second opinion | `/set enable second_opinion` |
+| Enable second opinion | `/set reviewer on` |
 | Command reference | `/help` |
 | Last token usage | `/usage` |
 | Ask this agent a question (blocking) | `/turn self What is 2+2?` |
 | Ask after current turn (async) | `/send self follow-up question` |
 
-Progress in the TUI/CLI still shows lines like `→ [native] session_command Tool: session_command command='/set thinking show'`.
+Progress in the TUI/CLI still shows lines like `→ [native] session_command Tool: session_command command='/show thinking'`.
 
 ---
 
@@ -53,7 +54,7 @@ Progress in the TUI/CLI still shows lines like `→ [native] session_command Too
 | `/while` | Unbounded agent loop |
 | `/skill`, `/use-skill`, `/use-skills`, `/reuse-skill` | Multi-step agent workflows |
 
-When **`/set lock`** is active, mutating `/set` lines are rejected by the session (read-only **`show`** / **`list`** still work); the captured error text is returned to the model.
+After **`/lock`**, commands that change settings, tools, prompts or MCP servers are rejected (**`/show`**, **`/tools`** and other read-only forms still work); the error text is returned to the model.
 
 ---
 
@@ -61,13 +62,13 @@ When **`/set lock`** is active, mutating `/set` lines are rejected by the sessio
 
 - **`thinking`** (Ollama `think` field) is **not** the same as casual reasoning prose in an answer.
 - **`show_thinking`** (on by default) controls whether the reasoning is displayed when thinking is on.
-- Use **`/set thinking show`** for status; do not use **`search_web`** to discover local Ollama models (use **`/show models`**).
+- Use **`/show thinking`** for status; do not use **`search_web`** to discover local Ollama models (use **`/show models`**).
 
 ---
 
 ## Related docs
 
-- [Settings (`/set`)](settings-repl.md) — full topic map; **`/set help`** in the REPL is authoritative
+- [Settings (`/set`)](settings-repl.md) — the settings commands
 - [REPL session & context](repl-session.md) — `/cd`, `/context`, `/source`, `/import`
 - [Core tools](core-tools.md) — tool table including `session_command`
 - [README — Tools](../README.md#tools)

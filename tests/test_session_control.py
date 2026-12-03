@@ -16,11 +16,11 @@ from agentlib.tools.session_control import (
 def test_validate_accepts_common_slash_commands():
     for line in (
         "/show models",
-        "/set thinking show",
+        "/show thinking",
         "/set thinking on",
-        "/set tools list",
-        "/set agent show",
-        "/set save",
+        "/tools list",
+        "/show all",
+        "/save",
         "/set model llama3",
         "/help",
         "/clear",
@@ -40,7 +40,7 @@ def test_blocked_commands():
 
 def test_previously_blocked_commands_now_allowed():
     for line in (
-        "/set lock",
+        "/lock",
         "/call_python -c pass",
         "/run_command echo hi",
         "/source setup.txt",
@@ -78,10 +78,11 @@ def test_thinking_show_output_reaches_session_command(tmp_path, monkeypatch):
     _app, session = build_test_session(
         monkeypatch, verbose=0, prefs_path=str(tmp_path / "prefs.json")
     )
-    tool_out = session._execute_session_command_for_tool("/set thinking show")
-    assert "thinking:" in tool_out
-    assert "Extended thinking is" in tool_out
-    assert tool_out != "OK (/set thinking show)"
+    tool_out = session._execute_session_command_for_tool("/show thinking")
+    assert tool_out.startswith("thinking = off")
+    assert "Values: off, on, low, medium, high" in tool_out
+    assert "thinking = high" in session._execute_session_command_for_tool("/set thinking high")
+    assert session._execute_session_command_for_tool("/show thinking").startswith("thinking = high")
 
 
 def test_set_tools_list_reaches_session_command(tmp_path, monkeypatch):
@@ -90,9 +91,8 @@ def test_set_tools_list_reaches_session_command(tmp_path, monkeypatch):
     _app, session = build_test_session(
         monkeypatch, verbose=0, prefs_path=str(tmp_path / "prefs.json")
     )
-    tool_out = session._execute_session_command_for_tool("/set tools list")
-    assert "Tool:" in tool_out or "tool" in tool_out.lower()
-    assert "OK (/set tools list)" not in tool_out
+    tool_out = session._execute_session_command_for_tool("/tools")
+    assert "[on] " in tool_out and "(read_file)" in tool_out
 
 
 def test_show_works_when_settings_locked(tmp_path, monkeypatch):

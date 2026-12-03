@@ -142,11 +142,11 @@ def test_enrich_who_is_president_appends_current_year(monkeypatch):
     assert "2026" in out
 
 
-def test_enrich_respects_ollama_search_enrich_off(monkeypatch):
+def test_enrich_respects_search_enrich_off(monkeypatch):
     from agentlib.tools.websearch import enrich_search_query_for_present_day
 
     settings = AgentSettings.defaults()
-    settings.set(("ollama", "search_enrich"), False)
+    settings.set_from_text("search_enrich", "off")
     q = "Who is the president of France?"
     assert enrich_search_query_for_present_day(q, settings=settings) == q
 
@@ -184,9 +184,8 @@ def test_interactive_repl_settings_load_save(tmp_path, monkeypatch):
     out_file = tmp_path / "out.json"
     lines = [
         "/set model repl-test-model",
-        "/set enable second_opinion",
-        "/set disable second_opinion",
-        "/set enable second-opinion",
+        "/tools disable second_opinion",
+        "/tools enable second-opinion",
         f"/load_context {ctx_file}",
         f"/save_context {out_file}",
         "/quit",
@@ -224,15 +223,8 @@ def test_context_save_vs_start_log_repl_messages(tmp_path, monkeypatch):
     assert "Wrote session" in out and "auto-save" in out
 
 
-def test_interactive_settings_verbose_toggle(monkeypatch):
-    lines = [
-        "/set verbose on",
-        "/set verbose off",
-        "/set verbose 3",
-        "/set enable verbose",
-        "/set disable verbose",
-        "/quit",
-    ]
+def test_interactive_settings_verbose(monkeypatch):
+    lines = ["/set verbose 2", "/set verbose 3", "/set verbose on", "/reset verbose", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(monkeypatch, verbose=0)
@@ -240,7 +232,8 @@ def test_interactive_settings_verbose_toggle(monkeypatch):
     out = buf.getvalue()
     assert "verbose level 2" in out
     assert "verbose level 3" in out
-    assert "verbose level 0" in out
+    assert "verbose is 0, 1, 2 or 3" in out
+    assert session.verbose == 0
 
 
 def test_agent_prefs_roundtrip(tmp_path, monkeypatch):
@@ -265,7 +258,6 @@ def test_agent_prefs_roundtrip(tmp_path, monkeypatch):
         session_save_path="/tmp/x.json",
         system_prompt_override=None,
         system_prompt_path_override=None,
-        context_manager={"enabled": False, "tokens": 1234, "trigger_frac": 0.7, "target_frac": 0.5, "keep_tail_messages": 9},
         verbose_level=1,
     )
     prefs.write_agent_prefs_file(payload)
@@ -294,9 +286,6 @@ def test_agent_prefs_roundtrip(tmp_path, monkeypatch):
     assert st["reviewer_ollama_model"] == "mymodel:latest"
     assert st["save_context_path"] == "/tmp/x.json"
     assert st["verbose"] == 1
-    assert isinstance(st.get("context_manager"), dict)
-    assert st["context_manager"]["enabled"] is False
-    assert st["context_manager"]["tokens"] == 1234
     data = json.loads(pref_path.read_text(encoding="utf-8"))
     assert data["version"] == 4
     assert "system_prompt" not in data
@@ -312,9 +301,9 @@ def test_prefs_ollama_openai_agent_blobs_apply_to_settings(monkeypatch):
     app.settings = AgentSettings.defaults()
     prefs = {
         "version": 4,
-        "ollama": {"HOST": "http://o.test:11434"},
-        "openai": {"BASE_URL": "https://api.x/v1"},
-        "agent": {"PROGRESS": "0"},
+        "ollama": {"host": "http://o.test:11434"},
+        "openai": {"base_url": "https://api.x/v1"},
+        "agent": {"progress": False},
     }
     _ = prefs_bootstrap.session_defaults_from_prefs(
         prefs,
@@ -345,7 +334,7 @@ def test_prefs_stored_env_overrides_existing_settings(monkeypatch):
     app = build_test_app(monkeypatch)
     app.settings = AgentSettings.defaults()
     app.settings.set(("ollama", "host"), "http://from-shell:1")
-    prefs = {"version": 4, "ollama": {"HOST": "http://from-file:2"}}
+    prefs = {"version": 4, "ollama": {"host": "http://from-file:2"}}
     _ = prefs_bootstrap.session_defaults_from_prefs(
         prefs,
         migrate_prefs=lambda p: prefs_mod.apply_prefs_to_settings(app.settings, p),
@@ -475,60 +464,94 @@ def test_prefs_system_prompt_path_roundtrip(tmp_path, monkeypatch):
     prefs.set_agent_prefs_path_override(None)
 
 
-def test_interactive_settings_ollama_show_renders(tmp_path, monkeypatch):
-    lines = ["/set ollama show", "/quit"]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
-        run_session_lines(session, lines)
-    out = buf.getvalue()
-    assert '"host"' in out and '"model"' in out
+def test_show_lists_changed_settings_one_setting_a_group_or_all(tmp_path, monkeypatch):
+    _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
+
+    def run(line):
+        return session.execute_line(line).get("output") or ""
+
+    assert "streaming" not in run("/show")  # nothing changed yet
+    run("/set streaming off")
+    run("/set ollama.host http://h:1")
+    changed = run("/show")
+    assert "streaming = off" in changed and "ollama.host = http://h:1" in changed
+    assert "max_agent_steps" not in changed
+    assert run("/show streaming").startswith("streaming = off")
+    group = run("/show ollama")
+    assert "ollama.host = http://h:1" in group and "ollama.debug = off" in group
+    everything = run("/show all")
+    assert "max_agent_steps = 30" in everything and "Most model calls in one request." in everything
+    assert "No setting named 'streeming'. Did you mean: streaming?" in run("/show streeming")
 
 
-def test_interactive_settings_thinking_and_show_thinking(tmp_path, monkeypatch):
-    lines = [
-        "/set thinking show",
-        "/set thinking level high",
-        "/set thinking show",
-        "/set disable show_thinking",
-        "/set thinking off",
-        "/set thinking show",
-        "/quit",
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
-        run_session_lines(session, lines)
-    out = buf.getvalue()
-    assert "thinking:" in out
-    assert session.settings.get_str(("agent", "thinking_level"), "") in ("high", "")
+def test_set_checks_names_types_and_values(tmp_path, monkeypatch):
+    _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
+
+    def run(line):
+        return session.execute_line(line).get("output") or ""
+
+    assert "max_agent_steps = 12" in run("/set max_agent_steps 12")
+    assert session.settings.get_int(("agent", "max_agent_steps")) == 12
+    assert "needs a whole number" in run("/set max_agent_steps many")
+    assert "streaming is on or off" in run("/set streaming true")
+    assert "tool_call_mode is one of: native, json" in run("/set tool_call_mode xml")
+    assert "No setting named 'nope'" in run("/set nope 1")
+    assert "Usage: /set streaming VALUE   (now: on)" in run("/set streaming")
+    assert "max_agent_steps = 30" in run("/reset max_agent_steps")
+    # Settings another command owns are not given a second route.
+    assert "/mcp enable" in run("/set mcp_enabled on")
+    assert "/set model NAME" in run("/set ollama.model x")
+
+
+def test_old_set_forms_point_to_the_new_ones(tmp_path, monkeypatch):
+    _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
+
+    def run(line):
+        return session.execute_line(line).get("output") or ""
+
+    assert "/set NAME on" in run("/set enable streaming")
+    assert "/tools" in run("/set tools web enable")
+    assert "/save" in run("/set save")
+    assert "/set NAME VALUE" in run("/set agent set max_agent_steps 5")
+    assert "/prompt" in run("/set system_prompt show")
+    assert session.settings.get_bool(("agent", "streaming")) is True
+
+
+def test_thinking_and_show_thinking_are_separate_settings(tmp_path, monkeypatch):
+    _app, session = build_test_session(monkeypatch, verbose=0, prefs_path=str(tmp_path / "x.json"))
+
+    def run(line):
+        return session.execute_line(line).get("output") or ""
+
+    assert run("/show thinking").startswith("thinking = off")
+    assert "thinking = high" in run("/set thinking high")
+    assert _app.ollama_request_think_value() == "high"
+    assert "show_thinking = off" in run("/set show_thinking off")
     # Asking the model to think and showing its reasoning are separate switches.
+    assert _app.ollama_request_think_value() == "high"
     assert session.settings.get_bool(("agent", "show_thinking"), True) is False
-    assert session.settings.get_bool(("agent", "thinking"), True) is False
+    assert "thinking is one of" in run("/set thinking level high")
+    run("/set thinking off")
+    assert _app.ollama_request_think_value() is False
 
 
-def test_interactive_tools_toolset_enable_legacy_and_new_syntax(monkeypatch):
-    lines = [
-        "/set tools enable dev",
-        "/set tools dev disable",
-        "/set tools dev enable",
-        "/quit",
-    ]
+def test_tools_enable_and_disable_a_toolset(monkeypatch):
+    lines = ["/tools enable dev", "/tools disable dev", "/tools enable dev", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(monkeypatch, verbose=0)
         run_session_lines(session, lines)
     out = buf.getvalue()
-    assert "Toolset enabled: 'dev'" in out
-    assert "Toolset disabled: 'dev'" in out
+    assert "Toolset enabled: dev" in out
+    assert "Toolset disabled: dev" in out
     assert "dev" in session.enabled_toolsets
 
 
 def test_interactive_settings_tools_lists_toolsets_and_describe(tmp_path, monkeypatch):
     lines = [
-        "/set tools",
-        "/set tools describe run_pytest",
-        "/set tools describe dev",
+        "/tools",
+        "/tools describe run_pytest",
+        "/tools describe dev",
         "/quit",
     ]
     buf = io.StringIO()
@@ -545,7 +568,7 @@ def test_interactive_settings_save_command(tmp_path, monkeypatch):
     from agentlib import prefs
 
     pref_path = tmp_path / "saved.json"
-    lines = ["/set save", "/quit"]
+    lines = ["/save", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(
@@ -567,8 +590,6 @@ def test_interactive_settings_save_command(tmp_path, monkeypatch):
     assert "ollama" not in data
     assert "openai" not in data
     assert "agent" not in data
-    # Default context_manager should not be snapshotted unless changed.
-    assert "context_manager" not in data
     prefs.set_agent_prefs_path_override(None)
 
 
@@ -576,7 +597,7 @@ def test_interactive_settings_save_command_full_snapshot(tmp_path, monkeypatch):
     from agentlib import prefs
 
     pref_path = tmp_path / "saved_full.json"
-    lines = ["/set save full", "/quit"]
+    lines = ["/save full", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, _session = build_test_session(
@@ -596,11 +617,11 @@ def test_interactive_settings_save_command_full_snapshot(tmp_path, monkeypatch):
     prefs.set_agent_prefs_path_override(None)
 
 
-def test_interactive_settings_save_persists_context_manager_when_changed(tmp_path, monkeypatch):
+def test_save_writes_changed_settings_and_they_load_again(tmp_path, monkeypatch):
     from agentlib import prefs
 
     pref_path = tmp_path / "saved_ctx.json"
-    lines = ["/set context tokens 123", "/set save", "/quit"]
+    lines = ["/set context_tokens 123", "/set context_manager off", "/set thinking low", "/save", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(
@@ -611,9 +632,10 @@ def test_interactive_settings_save_persists_context_manager_when_changed(tmp_pat
         )
         run_session_lines(session, lines)
     data = json.loads(pref_path.read_text(encoding="utf-8"))
-    assert data["version"] == 4
-    assert isinstance(data.get("context_manager"), dict)
-    assert data["context_manager"].get("tokens") == 123
+    assert data["agent"] == {"context_tokens": 123, "context_manager": False, "thinking": "low"}
+    fresh = AgentSettings.defaults()
+    assert fresh.apply_prefs(data) == []
+    assert fresh.changed_names() == ["thinking", "context_manager", "context_tokens"]
     prefs.set_agent_prefs_path_override(None)
 
 
@@ -670,7 +692,7 @@ def test_normalize_tool_user_aliases():
 
 
 def test_interactive_settings_tools_command(monkeypatch):
-    lines = ["/set tools", "/quit"]
+    lines = ["/tools", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(monkeypatch, verbose=0)
@@ -706,10 +728,13 @@ def test_cli_unknown_tool_prints_hint(monkeypatch):
     assert "list-tools" in out or "/set tools" in out
 
 
-def test_interactive_tools_phrase_enable_disable(monkeypatch):
+def test_tools_enable_and_disable_by_phrase_or_id(monkeypatch):
     lines = [
-        "/set tools web search disable",
-        "/set tools web search enable",
+        "/tools disable web search",
+        "/tools enable web search",
+        "/tools disable search_web",
+        "/tools enable search_web",
+        "/tools frobnicate",
         "/quit",
     ]
     buf = io.StringIO()
@@ -717,39 +742,15 @@ def test_interactive_tools_phrase_enable_disable(monkeypatch):
         _app, session = build_test_session(monkeypatch, verbose=0)
         run_session_lines(session, lines)
     out = buf.getvalue()
-    assert "Tool disabled: search_web" in out
-    assert "Tool enabled: search_web" in out
+    assert out.count("Tool disabled: search_web") == 2
+    assert out.count("Tool enabled: search_web") == 2
+    assert "Usage:" in out and "/tools describe NAME" in out
 
 
-def test_interactive_phrase_disable_enable_web_search(monkeypatch):
-    """Legacy /set enable|disable still works for tool phrases."""
-    lines = [
-        "/set disable web search",
-        "/set enable web search",
-        "/quit",
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0)
-        run_session_lines(session, lines)
-    out = buf.getvalue()
-    assert "Tool disabled: search_web" in out
-    assert "Tool enabled: search_web" in out
 
 
-def test_interactive_settings_tools(monkeypatch):
-    lines = [
-        "/set tools search_web disable",
-        "/set tools search_web enable",
-        "/quit",
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0)
-        run_session_lines(session, lines)
-    out = buf.getvalue()
-    assert "Tool disabled: search_web" in out
-    assert "Tool enabled: search_web" in out
+
+
 
 
 def test_route_requires_websearch_skips_when_search_web_disabled(monkeypatch):
@@ -781,23 +782,28 @@ def test_route_requires_websearch_skips_when_search_web_disabled(monkeypatch):
     assert called == []
 
 
-def test_interactive_settings_llm_profiles(monkeypatch):
-    lines = [
-        "/set primary llm hosted https://api.example/v1 fake-model sk-test",
-        "/set second_opinion llm ollama tinyllama:latest",
-        "/set second_opinion llm hosted https://review.example/v1 rev-model",
-        "/set primary llm ollama",
-        "/quit",
-    ]
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        _app, session = build_test_session(monkeypatch, verbose=0)
-        run_session_lines(session, lines)
-    out = buf.getvalue()
-    assert "https://api.example/v1" in out
-    assert "https://review.example/v1" in out
-    assert "tinyllama:latest" in out
-    assert "Primary LLM: local Ollama." in out
+def test_set_model_and_reviewer(monkeypatch):
+    _app, session = build_test_session(monkeypatch, verbose=0)
+
+    def run(line):
+        return session.execute_line(line).get("output") or ""
+
+    out = run("/set model hosted https://api.example/v1 fake-model sk-test")
+    assert "https://api.example/v1" in out and session.primary_profile.backend == "hosted"
+    assert "URL must start with http" in run("/set model hosted api.example fake-model")
+    assert "tinyllama:latest" in run("/set reviewer tinyllama:latest")
+    assert session.second_opinion_on and session.reviewer_ollama_model == "tinyllama:latest"
+    assert "https://review.example/v1" in run("/set reviewer hosted https://review.example/v1 rev-model")
+    assert session.reviewer_hosted_profile.model == "rev-model"
+    assert "reviewer = off" in run("/set reviewer off")
+    assert not session.second_opinion_on
+    assert "reviewer = " in run("/set reviewer on") and session.second_opinion_on
+    out = run("/set model local-llm:latest")
+    assert "local-llm:latest" in out and session.primary_profile.backend == "ollama"
+    run("/reset model")
+    assert _app.settings.get_str(("ollama", "model")) == "qwen3.6:latest"
+    run("/reset reviewer")
+    assert not session.second_opinion_on and session.reviewer_hosted_profile is None
 
 
 def test_interactive_use_skill_unknown(monkeypatch):
@@ -881,8 +887,8 @@ def test_interactive_show_model_and_reviewer(monkeypatch):
         session.settings.set(("ollama", "model"), "custom-llm:latest")
         run_session_lines(session, lines)
     out = buf.getvalue()
-    assert "Primary LLM: ollama (" in out and "custom-llm:latest" in out
-    assert "Second-opinion reviewer:" in out
+    assert "model = ollama (" in out and "custom-llm:latest" in out
+    assert "reviewer = off" in out
 
 
 def test_interactive_show_models_lists_local_ollama_models(monkeypatch):
@@ -957,7 +963,7 @@ def test_interactive_source_reads_and_executes_lines(tmp_path, monkeypatch):
         _app, session = build_test_session(monkeypatch, verbose=0)
         run_session_lines(session, lines)
     out = buf.getvalue()
-    assert "Primary LLM:" in out and "sourced-llm:latest" in out
+    assert "model = " in out and "sourced-llm:latest" in out
 
 
 # --- transcripts ---

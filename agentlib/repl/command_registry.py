@@ -6,6 +6,8 @@ import shlex
 from dataclasses import dataclass
 from typing import Callable, Literal, Optional, TYPE_CHECKING
 
+from agentlib import settings_commands
+
 if TYPE_CHECKING:
     from agentlib.session import AgentSession, SessionLineResult
 
@@ -179,20 +181,93 @@ def _complete_ollama_model_names(session: "AgentSession", partial: str) -> list[
     return [m for m in models if m.lower().startswith(p)]
 
 
+def _complete_setting_value(session: "AgentSession", name: str, partial: str) -> list[str]:
+    from agentlib.settings import DEFAULT_SETTINGS, SETTING_CHOICES, resolve_setting_name
+
+    name = name.lower()
+    if name == "model":
+        return [n for n in ["hosted"] + _complete_ollama_model_names(session, partial) if n.startswith(partial)]
+    if name == "reviewer":
+        fixed = [w for w in ("off", "on", "hosted") if w.startswith(partial.lower())]
+        return fixed + _complete_ollama_model_names(session, partial)
+    choices = SETTING_CHOICES.get(name)
+    path = resolve_setting_name(name)
+    if not choices and path is not None and isinstance(DEFAULT_SETTINGS[path[0]][path[1]], bool):
+        choices = ("on", "off")
+    return [c for c in (choices or ()) if c.startswith(partial.lower())]
+
+
 def _complete_show(
     session: "AgentSession",
     tokens: list[str],
     partial: str,
     ctx: ReplCompletionContext,
 ) -> list[str]:
+    from agentlib.settings_commands import setting_names
+
     if len(tokens) == 1:
-        return _complete_prefix(("model", "models", "reviewer", "help"))(
-            session, tokens, partial, ctx
-        )
+        names = ["all", "models", "options"] + setting_names(session)
+        return [n for n in names if n.startswith(partial.lower())]
     if len(tokens) == 2 and tokens[1].lower() == "model":
         return _complete_ollama_model_names(session, partial)
     if len(tokens) == 3 and tokens[1].lower() == "model" and not partial:
-        return _complete_prefix(("info",))(session, tokens, partial, ctx)
+        return ["info"]
+    return []
+
+
+def _complete_set(
+    session: "AgentSession",
+    tokens: list[str],
+    partial: str,
+    _ctx: ReplCompletionContext,
+) -> list[str]:
+    from agentlib.settings_commands import setting_names
+
+    if len(tokens) == 1:
+        return [n for n in setting_names(session) + ["options."] if n.startswith(partial.lower())]
+    if len(tokens) == 2:
+        return _complete_setting_value(session, tokens[1], partial)
+    return []
+
+
+def _complete_reset(
+    session: "AgentSession",
+    tokens: list[str],
+    partial: str,
+    _ctx: ReplCompletionContext,
+) -> list[str]:
+    from agentlib.settings_commands import setting_names
+
+    if len(tokens) == 1:
+        return [n for n in setting_names(session) + ["options"] if n.startswith(partial.lower())]
+    return []
+
+
+def _complete_tools(
+    session: "AgentSession",
+    tokens: list[str],
+    partial: str,
+    ctx: ReplCompletionContext,
+) -> list[str]:
+    if len(tokens) == 1:
+        return _complete_prefix(("list", "enable", "disable", "describe", "reload"))(session, tokens, partial, ctx)
+    if len(tokens) == 2 and tokens[1].lower() in ("enable", "disable", "describe"):
+        reg = session._registry
+        names = sorted(set(reg.all_known_tools()) | set(reg.plugin_toolsets))
+        return [n for n in names if n.startswith(partial.lower())]
+    return []
+
+
+def _complete_template(
+    session: "AgentSession",
+    tokens: list[str],
+    partial: str,
+    ctx: ReplCompletionContext,
+) -> list[str]:
+    if len(tokens) == 1:
+        return _complete_prefix(("list", "show", "use", "default", "set", "delete"))(session, tokens, partial, ctx)
+    if len(tokens) == 2 and tokens[1].lower() in ("use", "default", "set", "delete"):
+        return [n for n in sorted(session.prompt_templates) if n.startswith(partial)]
     return []
 
 
@@ -217,54 +292,6 @@ def _complete_agent_target(
         labels = ["self"] + labels
     p = partial.lower()
     return [lab for lab in labels if lab.lower().startswith(p)]
-
-
-def _complete_set(
-    session: "AgentSession",
-    tokens: list[str],
-    partial: str,
-    _ctx: ReplCompletionContext,
-) -> list[str]:
-    topics = (
-        "save",
-        "model",
-        "enable",
-        "disable",
-        "tools",
-        "system_prompt",
-        "prompt_template",
-        "context",
-        "thinking",
-        "ollama",
-        "openai",
-        "agent",
-        "primary",
-        "extensions",
-        "lock",
-        "unlock",
-        "help",
-    )
-    if len(tokens) == 1:
-        return _complete_prefix(topics)(session, tokens, partial, _ctx)
-    if len(tokens) >= 2 and tokens[1].lower() in ("tools",):
-        if len(tokens) == 2:
-            return _complete_prefix(("list", "reload", "describe", "enable", "disable"))(
-                session, tokens, partial, _ctx
-            )
-    if len(tokens) >= 2 and tokens[1].lower() == "context":
-        if len(tokens) == 2:
-            return _complete_prefix(("show", "help"))(session, tokens, partial, _ctx)
-    if len(tokens) >= 2 and tokens[1].lower() == "thinking":
-        if len(tokens) == 2:
-            return _complete_prefix(("show", "on", "off"))(session, tokens, partial, _ctx)
-    if len(tokens) >= 3 and tokens[1].lower() == "primary" and tokens[2].lower() == "request_options":
-        if len(tokens) == 3:
-            return _complete_prefix(("show", "clear", "set", "unset", "merge", "replace", "help"))(
-                session, tokens, partial, _ctx
-            )
-    if len(tokens) == 2 and tokens[1].lower() == "model":
-        return _complete_ollama_model_names(session, partial)
-    return []
 
 
 def _complete_mcp(
@@ -360,11 +387,11 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
         ),
         S(
             "/show",
-            match="prefix",
+            match="first_token",
             priority=50,
-            help_line="  /show model · /show models · /show reviewer  (see /show help)",
-            help_order=60,
-            handler=lambda s, ln: s._cmd_show(ln),
+            help_line="  /show [NAME|all]   (settings; also /show models)",
+            help_order=71,
+            handler=lambda s, ln: settings_commands.cmd_show(s, ln),
             complete=_complete_show,
         ),
         S(
@@ -409,13 +436,65 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
         ),
         S(
             "/set",
-            aliases=("/settings",),
             match="first_token",
             priority=50,
-            help_line="  /set …   (try /set help)",
+            help_line="  /set NAME VALUE   (try /set help)",
             help_order=70,
-            handler=lambda s, ln: s._cmd_settings(ln),
+            handler=lambda s, ln: settings_commands.cmd_set(s, ln),
             complete=_complete_set,
+        ),
+        S(
+            "/reset",
+            match="first_token",
+            priority=50,
+            help_line="  /reset NAME   (a setting back to its default)",
+            help_order=72,
+            handler=lambda s, ln: settings_commands.cmd_reset(s, ln),
+            complete=_complete_reset,
+        ),
+        S(
+            "/save",
+            match="first_token",
+            priority=50,
+            help_line="  /save [full]   (write settings to the prefs file)  ·  /lock",
+            help_order=73,
+            handler=lambda s, ln: settings_commands.cmd_save(s, ln),
+            complete=_complete_prefix(("full",)),
+        ),
+        S(
+            "/lock",
+            match="first_token",
+            priority=50,
+            help_line="",
+            help_order=74,
+            handler=lambda s, ln: settings_commands.cmd_lock(s, ln),
+        ),
+        S(
+            "/tools",
+            match="first_token",
+            priority=50,
+            help_line="  /tools [list | enable NAME | disable NAME | describe NAME | reload]",
+            help_order=75,
+            handler=lambda s, ln: settings_commands.cmd_tools(s, ln),
+            complete=_complete_tools,
+        ),
+        S(
+            "/prompt",
+            match="first_token",
+            priority=50,
+            help_line="  /prompt show | set TEXT | file PATH | save PATH | pin | reset   (system prompt)",
+            help_order=76,
+            handler=lambda s, ln: settings_commands.cmd_prompt(s, ln),
+            complete=_complete_prefix(("show", "set", "file", "save", "pin", "reset")),
+        ),
+        S(
+            "/template",
+            match="first_token",
+            priority=50,
+            help_line="  /template list | show | use NAME | default NAME | set NAME TEXT | delete NAME",
+            help_order=77,
+            handler=lambda s, ln: settings_commands.cmd_template(s, ln),
+            complete=_complete_template,
         ),
         S(
             "/source",
@@ -686,6 +765,11 @@ def dispatch_repl_command(session: "AgentSession", line: str) -> Optional["Sessi
     if spec is None or spec.handler is None:
         return None
     return spec.handler(session, line)
+
+
+def core_command_names() -> frozenset:
+    """Every built-in command name and alias (lowercase), whether or not it is visible now."""
+    return frozenset(n.lower() for spec in _CORE_SPECS for n in spec.all_names())
 
 
 def iter_visible_command_names(session: "AgentSession") -> list[str]:

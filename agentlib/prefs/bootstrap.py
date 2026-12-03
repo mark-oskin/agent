@@ -16,27 +16,6 @@ from agentlib.prefs import AGENT_PREFS_VERSION
 from agentlib.settings import AgentSettings
 
 
-_DEFAULT_CONTEXT_MANAGER: dict = {
-    "enabled": True,
-    "tokens": 0,
-    "trigger_frac": 0.75,
-    "target_frac": 0.55,
-    "keep_tail_messages": 12,
-}
-
-
-def _normalize_context_manager(cm: Optional[dict]) -> Optional[dict]:
-    if cm is None:
-        return None
-    if not isinstance(cm, dict):
-        return None
-    merged = dict(_DEFAULT_CONTEXT_MANAGER)
-    for k in ("enabled", "tokens", "trigger_frac", "target_frac", "keep_tail_messages"):
-        if k in cm:
-            merged[k] = cm[k]
-    return merged
-
-
 def build_agent_prefs_payload(
     *,
     settings: AgentSettings,
@@ -56,7 +35,6 @@ def build_agent_prefs_payload(
     prompt_templates_dir: Optional[str] = None,
     skills_dir: Optional[str] = None,
     tools_dir: Optional[str] = None,
-    context_manager: Optional[dict] = None,
     verbose_level: int = 0,
     enabled_toolsets: Optional[AbstractSet[str]] = None,
     full_snapshot: bool = False,
@@ -100,9 +78,6 @@ def build_agent_prefs_payload(
     # NOTE: prefer persisting these via settings groups (agent.prompt_templates_dir/skills_dir/tools_dir)
     # rather than top-level snapshot fields which tend to freeze defaults. We still accept these on load
     # for backward compatibility.
-    cm_norm = _normalize_context_manager(context_manager)
-    if cm_norm is not None and (full_snapshot or cm_norm != _DEFAULT_CONTEXT_MANAGER):
-        payload["context_manager"] = cm_norm
     ets = {str(x).strip().lower() for x in (enabled_toolsets or set()) if str(x).strip()}
     ets = {x for x in ets if x in plugin_toolsets}
     if ets:
@@ -155,13 +130,6 @@ def session_defaults_from_prefs(
         "prompt_templates": merge_prompt_templates(None),
         "skills": load_skills_from_dir(resolved_skills_dir(None)),
         "prompt_template_default": "coding",
-        "context_manager": {
-            "enabled": True,
-            "tokens": 0,
-            "trigger_frac": 0.75,
-            "target_frac": 0.55,
-            "keep_tail_messages": 12,
-        },
     }
     if not prefs or not isinstance(prefs, dict):
         return out
@@ -236,11 +204,4 @@ def session_defaults_from_prefs(
     ptd = prefs.get("prompt_template_default")
     if isinstance(ptd, str) and ptd.strip():
         out["prompt_template_default"] = ptd.strip()
-    cm = prefs.get("context_manager")
-    if isinstance(cm, dict):
-        merged = dict(out["context_manager"])
-        for k in ("enabled", "tokens", "trigger_frac", "target_frac", "keep_tail_messages"):
-            if k in cm:
-                merged[k] = cm[k]
-        out["context_manager"] = merged
     return out

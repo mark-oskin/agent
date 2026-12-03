@@ -195,15 +195,13 @@ def test_tui_restarted_reply_is_removed(monkeypatch, tmp_path):
 # --- Options -----------------------------------------------------------------------------
 
 
-def test_display_options_and_names_from_older_prefs_files():
+def test_display_options_default_on_and_unknown_prefs_names_are_reported():
     from agentlib.settings import AgentSettings
 
     st = AgentSettings.defaults()
     assert st.get_bool(("agent", "streaming")) is True
     assert st.get_bool(("agent", "show_thinking")) is True
-    st.apply_prefs_groups_with_legacy_migration(
-        {"agent": {"stream_assistant": False, "stream_thinking": False, "show_draft": True}}
-    )
+    unknown = st.apply_prefs({"agent": {"streaming": False, "stream_thinking": False, "show_draft": True}})
     assert st.get_bool(("agent", "streaming"), True) is False
-    assert st.get_bool(("agent", "show_thinking"), True) is False
+    assert unknown == ["agent.stream_thinking", "agent.show_draft"]
     assert "show_draft" not in st.as_groups_dict()["agent"]

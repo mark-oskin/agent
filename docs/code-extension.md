@@ -79,8 +79,8 @@ First match wins:
 ## Settings
 
 ```text
-/set extensions code_pipeline set <key> <value>
-/set save
+/set code_pipeline.fix_attempts_max 5
+/save
 ```
 
 | Key | Default | Meaning |
@@ -97,7 +97,7 @@ One `/code` runs at a time per session.
 
 ## See also
 
-- [Extension settings (`/set extensions`)](extension-settings.md) — persist `code_pipeline` and other `extensions.*` keys
-- [Settings (`/set`, `/settings`)](settings-repl.md) — broader prefs (`save`, `tools`, …)
+- [Extension settings](extension-settings.md) — how extension settings work
+- [Settings (`/set`, `/show`)](settings-repl.md) — all settings commands
 - [REPL extensions](repl-extensions.md)
 - [README — Multi-agent Textual UI](../README.md) (section **Multi-agent Textual UI**)

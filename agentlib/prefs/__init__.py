@@ -41,10 +41,11 @@ def load_agent_prefs() -> Optional[dict]:
         return None
 
 
-def apply_prefs_to_settings(settings: AgentSettings, prefs: Optional[dict]) -> None:
+def apply_prefs_to_settings(settings: AgentSettings, prefs: Optional[dict]) -> list:
+    """Load the settings groups of a prefs file; returns the setting names it did not recognise."""
     if not isinstance(prefs, dict):
-        return
-    settings.apply_prefs_groups_with_legacy_migration(prefs)
+        return []
+    return settings.apply_prefs(prefs)
 
 
 def write_agent_prefs_file(payload: dict) -> None:

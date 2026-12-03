@@ -82,16 +82,15 @@ def test_normalize_pref_drops_illegal_nested():
     assert blob == {"temperature": 0.1}
 
 
-@pytest.mark.parametrize("cmd", ["/set", "/settings"])
-def test_session_primary_request_options_and_backend_swap_preserves(monkeypatch, cmd: str):
+def test_generation_options_survive_a_change_of_model(monkeypatch):
     _, session = build_test_session(monkeypatch)
-    session.execute_line(f"{cmd} primary request_options set temperature 0.55")
+    session.execute_line("/set options.temperature 0.55")
     assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
-    session.execute_line(
-        f"{cmd} primary llm hosted https://api.example.com/v1 hosted-model sekrit"
-    )
+    session.execute_line("/set model hosted https://api.example.com/v1 hosted-model sekrit")
     assert session.primary_profile.backend == "hosted"
     assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
-    session.execute_line(f"{cmd} primary llm ollama")
+    session.execute_line("/set model llama3.2:latest")
     assert session.primary_profile.backend == "ollama"
     assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
+    session.execute_line("/reset options.temperature")
+    assert "temperature" not in session.primary_profile.request_options

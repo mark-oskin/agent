@@ -7,31 +7,31 @@ description: Prefs JSON vs process environment; known AGENT_* variables read by 
 
 Most behavior is controlled by **`~/.agent.json`** (or **`--config path.json`**), loaded into **`AgentSettings`** (`ollama`, `openai`, `agent`, `extensions` groups). See [Settings (`/set`)](settings-repl.md) for changing values in the REPL.
 
-Legacy prefs may store **env-style key names** inside those JSON groups (for example `OLLAMA_HOST` as an alias for `host`); that is **prefs migration**, not automatic reading of the shell environment.
+A setting in the `agent` group goes by its bare name in the REPL (`streaming`); the others carry their group (`ollama.host`). A name in the file that this version does not have is reported at startup and ignored.
 
 ---
 
 ## Environment variables used by core code
 
-The main CLI does **not** read **`AGENT_BROWSER_ENGINE`** or **`BRAVE_SEARCH_API_KEY`** from the process environment. Configure the Playwright default engine with prefs **`agent.default_browser_engine`** (`chromium` / `webkit` / `safari` aliases as in `tools/web.py`), and the Brave Search API key with **`agent.brave_search_api_key`** when **`agent.search_web_backend`** is **`brave`**.
+The main CLI does **not** read **`AGENT_BROWSER_ENGINE`** or **`BRAVE_SEARCH_API_KEY`** from the process environment. Configure the Playwright default engine with prefs **`default_browser_engine`** (`chromium` / `webkit` / `safari` aliases as in `tools/web.py`), and the Brave Search API key with **`brave_search_api_key`** when **`search_web_backend`** is **`brave`**.
 
-No other **`AGENT_*`** names are read via `os.environ` in **`agentlib/`** for the main CLI today. Directory overrides for tools and skills are the prefs keys **`agent.tools_dir`** and **`agent.skills_dir`** (or top-level snapshot fields accepted on load — see `agentlib/prefs/bootstrap.py`), not separate `AGENT_TOOLS_DIR` / `AGENT_SKILLS_DIR` env vars.
+No other **`AGENT_*`** names are read via `os.environ` in **`agentlib/`** for the main CLI today. Directory overrides for tools and skills are the prefs keys **`tools_dir`** and **`skills_dir`** (or top-level snapshot fields accepted on load — see `agentlib/prefs/bootstrap.py`), not separate `AGENT_TOOLS_DIR` / `AGENT_SKILLS_DIR` env vars.
 
 ---
 
 ## MCP (Model Context Protocol)
 
-Configure optional MCP servers **from the REPL** with **`/mcp`** (`help`, `list`, `status`, `add`, `remove`, `enable` / `disable`, `reload`). That updates in-memory prefs (**`agent.mcp_enabled`**, **`agent.mcp_servers`**); use **`/set save`** to persist **`~/.agent.json`**.
+Configure optional MCP servers **from the REPL** with **`/mcp`** (`help`, `list`, `status`, `add`, `remove`, `enable` / `disable`, `reload`). That updates in-memory prefs (**`mcp_enabled`**, **`mcp_servers`**); use **`/save`** to persist **`~/.agent.json`**.
 
-**`agent.mcp_enabled`** must be **`true`** (via **`/mcp enable`** or **`/set agent set mcp_enabled true`**) before subprocesses start and tools are discovered. Adding a server only updates prefs; it does not enable MCP by itself.
+MCP must be enabled (**`/mcp enable`**) before subprocesses start and tools are discovered. Adding a server only updates prefs; it does not enable MCP by itself.
 
-**Per session:** when servers are connected, discovered MCP tools are **on by default** in each session (**`/mcp session off`** to opt out). Individual **`mcp_*`** ids can still be toggled with **`/set tools`**. **`/fork`** copies the parent's allowlist and opt-out flag. See **[MCP (Model Context Protocol)](mcp.md)**.
+**Per session:** when servers are connected, discovered MCP tools are **on by default** in each session (**`/mcp session off`** to opt out). Individual **`mcp_*`** ids can still be toggled with **`/tools`**. **`/fork`** copies the parent's allowlist and opt-out flag. See **[MCP (Model Context Protocol)](mcp.md)**.
 
-You can still edit JSON by hand or use **`/set agent set mcp_servers '…'`** if you prefer.
+You can also edit the `mcp_servers` list in the prefs file by hand.
 
 ### REPL resync behavior
 
-After **`/mcp`**, **`/set agent …`** (when keys include **`mcp_enabled`** or **`mcp_servers`**), or **`/set tools reload`**, MCP reconnect is **scheduled in the background** when MCP is enabled so the **`>`** prompt returns immediately. Watch for **`[mcp] Background reconnect complete…`** lines (**`stderr`** in the CLI, the transcript in **`agent_tui`**), or run **`/mcp status`** for tool counts and last connection errors.
+After **`/mcp`** changes or **`/tools reload`**, MCP reconnect is **scheduled in the background** when MCP is enabled so the **`>`** prompt returns immediately. Watch for **`[mcp] Background reconnect complete…`** lines (**`stderr`** in the CLI, the transcript in **`agent_tui`**), or run **`/mcp status`** for tool counts and last connection errors.
 
 Server entry shape (what **`/mcp add`** writes, plus optional fields you can add in JSON):
 
@@ -69,29 +69,34 @@ Examples:
 /mcp status
 ```
 
-After **`mcp_enabled`** or **`mcp_servers`** changes via **`/set agent …`**, MCP resync runs as above; **`/set tools reload`** also schedules MCP refresh together with plugin toolsets.
+**`/tools reload`** also schedules MCP refresh together with plugin toolsets.
 
 **HTTP** mode expects **JSON-RPC POST** request/response; streaming-only gateways may not work.
 
 ---
 
-## Context manager vs “AGENT_CONTEXT_*”
+## Context manager
 
-Automatic transcript compaction honors:
+Automatic summarising of older messages is controlled by five settings:
 
-- The **`context_manager`** object in prefs (`enabled`, `tokens`, `trigger_frac`, `target_frac`, `keep_tail_messages`, …), adjustable with **`/set context …`**.
-- The boolean **`agent.disable_context_manager`** in settings (`DEFAULT_SETTINGS` in `agentlib/settings.py`); when true, compaction is skipped (`agentlib/context/compaction.py`).
+| Setting | Default | Meaning |
+|---|---|---|
+| `context_manager` | on | Summarise older messages when the conversation nears the context window. |
+| `context_tokens` | 0 | Context window size in tokens; 0 detects it from the model. |
+| `context_trigger` | 0.75 | Fraction of the window at which summarising starts. |
+| `context_target` | 0.55 | Fraction of the window to shrink to. |
+| `context_keep_tail` | 12 | Recent messages never summarised. |
 
-Unless `tokens` is set, the window is detected per model: see [Result size and the context window](core-tools.md#result-size-and-the-context-window).
+Change them with **`/set NAME VALUE`** and read them with **`/show NAME`**. Unless `context_tokens` is set, the window is detected per model: see [Result size and the context window](core-tools.md#result-size-and-the-context-window).
 
-There is **no** `/help environment` command. Inspect current values with **`/set context show`** and **`/set agent show`** (look for `disable_context_manager` and related keys).
+The agent does not read these from environment variables.
 
 ---
 
 ## CLI vs REPL
 
 - **`--config`**, **`-enable-tool` / `-disable-tool`**, **`--model`**, **`--cloud-ai`**, etc. apply at process start; see `./agent.py --help`.
-- REPL **`/set save`** writes the prefs file for future runs (minimal vs full snapshot — [Extension settings](extension-settings.md)).
+- REPL **`/save`** writes the prefs file for future runs (minimal vs full snapshot — [Extension settings](extension-settings.md)).
 
 ---
 

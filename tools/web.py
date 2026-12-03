@@ -12,8 +12,8 @@ would require AppleScript / ``safaridriver`` and is not implemented here.
 
 Enable the toolset in-session::
 
-    /set tools browser enable
-    /set save
+    /tools enable browser
+    /save
 
 Requires::
 
