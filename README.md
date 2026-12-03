@@ -212,7 +212,7 @@ These are always defined by the agent; you can **disable** ones you do not want 
 | ID | Role |
 |----|------|
 | `search_web` | Web search (DuckDuckGo HTML); can also fetch excerpts from the top result pages |
-| `fetch_page` | Fetch a URL (HTTP GET) |
+| `fetch_page` | Fetch a URL and return its text; long pages are cut to the parts that match what you are looking for |
 | `run_command` | Run a shell command (reports the exit code) |
 | `use_git` | Vetted `git` operations |
 | `write_file` | Create or overwrite a file |

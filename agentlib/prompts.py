@@ -244,7 +244,10 @@ def environment_block(
     """Facts about where the agent is running (end of the system message)."""
     lines = [
         "Environment:",
-        f"- Today's date: {today_str}",
+        # Models assume it is still the year their training data ends and then report recent
+        # events as "not happened yet", so the date line says outright that it is not.
+        f"- Today's date: {today_str}. This is from the system clock and is correct. It is later "
+        "than your training data, so events have happened that you do not know about.",
         f"- Operating system: {platform.platform()}",
     ]
     if (cwd or "").strip():

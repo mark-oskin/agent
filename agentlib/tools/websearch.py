@@ -30,7 +30,7 @@ def urls_from_search_output(search_output: str, *, max_urls: int = 10) -> list[s
     """
     s = str(search_output or "")
     urls = []
-    for m in re.finditer(r"https?://\\S+", s):
+    for m in re.finditer(r"https?://\S+", s):
         u = (m.group(0) or "").rstrip(").,]>}\"'")
         if u:
             urls.append(u)
@@ -49,7 +49,12 @@ def _fetch_html(url: str) -> tuple[str, int, str]:
         return ("", 0, "Fetch error: empty url string.")
     if not re.match(r"^https?://", u, re.IGNORECASE):
         return ("", 0, f"Fetch error: URL must start with http:// or https:// (got {u!r}).")
-    headers = {"User-Agent": "agentlib/1.0 (readability)"}
+    headers = {
+        "User-Agent": (
+            "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
+            "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36"
+        )
+    }
     try:
         r = requests.get(u, headers=headers, timeout=22, allow_redirects=True)
         st = int(r.status_code)
@@ -60,55 +65,20 @@ def _fetch_html(url: str) -> tuple[str, int, str]:
         return ("", 0, f"Fetch error: {type(ex).__name__}: {ex}")
 
 
-def readability_excerpt_from_html(html_text: str, *, url: str = "", max_chars: int = 2600) -> tuple[str, str]:
-    """
-    Return (title, excerpt_text) using readability-lxml.
-    Falls back to regex tag stripping if readability fails.
-    """
-    body = str(html_text or "")
-    if not body.strip():
-        return ("", "")
-    title = ""
-    text = ""
-    try:
-        from readability import Document  # type: ignore[import-not-found]
-
-        doc = Document(body)
-        title = (doc.short_title() or "").strip()
-        summary_html = doc.summary(html_partial=True) or ""
-        try:
-            import lxml.html  # type: ignore[import-not-found]
-
-            root = lxml.html.fromstring(summary_html)
-            text = root.text_content()
-        except Exception:
-            text = re.sub(r"<[^>]*>", " ", summary_html)
-    except Exception:
-        text = re.sub(r"<[^>]*>", " ", body)
-
-    # Fallback: some readability versions return empty title for simple pages.
-    if not title:
-        m = re.search(r"(?is)<title[^>]*>(.*?)</title>", body)
-        if m:
-            title = html_module.unescape(re.sub(r"\s+", " ", (m.group(1) or "")).strip())
-
-    text = re.sub(r"\s+", " ", text).strip()
-    if len(text) > max_chars:
-        text = text[: max_chars - 1] + "…"
-    return (title, text)
-
-
 def search_web_fetch_top(
     query: str,
     params: Optional[dict] = None,
     *,
     settings=None,
     fetch_page: callable,
+    max_chars: int = 12000,
 ) -> str:
     """
     Combined tool: run `search_web`, then fetch and excerpt the top N URLs (default 3).
 
     Output is a single string containing the original search results plus per-URL excerpts.
+    ``max_chars`` is the size the whole result should fit in; the pages share what the
+    listing leaves, and each is cut to the parts that match the query.
     """
     p = params if isinstance(params, dict) else {}
     mr = search_web_effective_max_results(p, settings=settings)
@@ -123,6 +93,10 @@ def search_web_fetch_top(
     urls = urls_from_search_output(listing, max_urls=fetch_top_n)
     if not urls:
         return listing + "\n\n[Fetched excerpts]\n(no urls extracted from search results)"
+
+    from agentlib.tools.pagetext import page_report
+
+    per_page = max(1500, (int(max_chars) - len(listing) - 400) // len(urls))
 
     # Fetch in parallel (IO-bound)
     from concurrent.futures import ThreadPoolExecutor, as_completed
@@ -139,7 +113,7 @@ def search_web_fetch_top(
             if isinstance(body, str) and body.startswith("Fetch error:"):
                 recs.append((u0, final_url, status, "", body))
                 continue
-            title, excerpt = readability_excerpt_from_html(body, url=u0)
+            title, excerpt = page_report(body, find=query, max_chars=per_page)
             recs.append((u0, final_url, status, title, excerpt))
 
     # Preserve original URL order in output.
@@ -157,9 +131,9 @@ def search_web_fetch_top(
         if status:
             lines.append(f"   HTTP: {status}")
         if excerpt:
-            lines.append(f"   Excerpt: {excerpt}")
+            lines.append(f"   Page text:\n{excerpt}")
         else:
-            lines.append("   Excerpt: (empty)")
+            lines.append("   Page text: (empty)")
         lines.append("")
     return listing + "\n\n" + "\n".join(lines).rstrip()
 

@@ -1336,3 +1336,20 @@ def test_main_error_action_prints(monkeypatch):
         [json.dumps({"action": "error", "error": "boom"})],
     )
     assert "boom" in out
+
+
+def test_app_context_compaction_runs_with_the_real_summarizer(monkeypatch):
+    """The app's own wiring (not a stand-in summarizer) must be able to compact a long history."""
+    from tests.harness import build_test_app
+
+    app = build_test_app(monkeypatch)
+    monkeypatch.setattr(app, "call_ollama_plaintext", lambda msgs, model: "summary of earlier turns")
+    msgs = [{"role": "system", "content": "rules"}]
+    for i in range(20):
+        msgs.append({"role": "user", "content": f"u{i} " + "x" * 400})
+        msgs.append({"role": "assistant", "content": f"a{i} " + "y" * 400})
+    out = app.conversation_turn_deps().maybe_compact_context_window(
+        msgs, user_query="go on", primary_profile=None, verbose=0, context_cfg={"tokens": 2000}
+    )
+    assert len(out) < len(msgs)
+    assert any("summary of earlier turns" in str(m.get("content")) for m in out)

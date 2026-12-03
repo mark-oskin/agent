@@ -17,8 +17,8 @@ description: Built-in tool ids always available to the model; disable per sessio
 
 | ID | Role |
 |----|------|
-| `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). With `fetch_top_n` (1–10) the result also includes excerpts fetched from the top result pages. |
-| `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`); combined text with batch limits. |
+| `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). With `fetch_top_n` (1–10) the result also includes the text of the top result pages, cut to the parts that match the query. |
+| `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`) and return the page text. Optional `find` says what you are looking for; when omitted, the user's question is used. See [Web page text](#web-page-text). |
 | `run_command` | Run a shell command (`command`, optional `timeout` in seconds: default 60, max 600). The result ends with `Exit code: N`. |
 | `use_git` | Vetted git operations (`op`, paths, message, remote, branch, …). |
 | `write_file` | Write or overwrite a file (`path`, `content`). Parent folders are created; empty content is allowed. |
@@ -47,3 +47,13 @@ What the model is told about each core tool comes from two places: the descripti
 One tool result is capped at about a quarter of the model's context window (and never above `ollama.tool_output_max` characters). `read_file` pages within that budget; other tools are cut with a note saying how much was left out.
 
 For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting it asks for the model's limit, capped at 32,768 tokens. To choose a different size set `agent.ollama_context_tokens` (for example `/set agent set ollama_context_tokens 65536`); a `num_ctx` in the Modelfile or in the primary request options is respected as is. A larger window uses more memory.
+
+## Web page text
+
+`fetch_page` and `search_web` with `fetch_top_n` turn each page into plain text with its structure kept: headings, paragraphs, list items and table rows each get their own line, and menus, footers and scripts are dropped.
+
+- **Size.** The result is sized to the model's context window (the same budget as other tool results, `ollama.tool_output_max` at most). Several pages in one call share it.
+- **Long pages.** A page that does not fit is cut to its opening plus the parts that match what is being looked for: `find` for `fetch_page`, the query for `search_web`. Omitted text is marked `[...]`, and the result ends with a note saying how much of the page is shown and how to see other parts.
+- **Pages with no text.** Some pages draw their content with JavaScript, which these tools do not run. The result then says the page has almost no readable text and that another source is needed.
+- Every web result ends with a reminder to state only what the pages say.
+

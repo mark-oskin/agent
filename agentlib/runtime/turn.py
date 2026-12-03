@@ -167,11 +167,33 @@ def _transcript_append_assistant_user(
     messages.append({"role": "user", "content": user_content})
 
 
-def _run_search_web(deps: ConversationTurnDeps, params: dict) -> str:
-    """``search_web``; with ``fetch_top_n`` it also returns excerpts of the top result pages."""
+_SAME_SEARCH_RESULTS_NOTE = (
+    "[Note: this search found no pages you have not already been given in this turn. "
+    "Rewording the query again will not find more. Answer from the pages you have; if they "
+    "do not contain the answer, tell the user the sources do not say.]"
+)
+
+
+def _run_search_web(
+    deps: ConversationTurnDeps, params: dict, seen_urls: Optional[set] = None
+) -> str:
+    """``search_web``; with ``fetch_top_n`` it also returns excerpts of the top result pages.
+
+    ``seen_urls`` collects the result URLs of the turn. A later search that turns up nothing
+    new says so, which stops a model from rewording one query until the step limit.
+    """
     if params.get("fetch_top_n") is not None:
-        return deps.search_web_fetch_top(params.get("query"), params=params)
-    return deps.search_web(params.get("query"), params=params)
+        result = deps.search_web_fetch_top(params.get("query"), params=params)
+    else:
+        result = deps.search_web(params.get("query"), params=params)
+    if seen_urls is not None and isinstance(result, str):
+        from agentlib.tools.websearch import urls_from_search_output
+
+        urls = set(urls_from_search_output(result.split("[Fetched excerpts]")[0], max_urls=30))
+        if urls and seen_urls and urls <= seen_urls:
+            result = result.rstrip() + "\n\n" + _SAME_SEARCH_RESULTS_NOTE
+        seen_urls |= urls
+    return result
 
 
 def _run_ask_user(deps: ConversationTurnDeps, params: dict) -> str:
@@ -260,6 +282,7 @@ def run_agent_conversation_turn(
     malformed_tool_calls = 0
     reviewed_tool_need = False
     saw_strong_web_result = False
+    search_urls_seen: set = set()
     answered = False
     tool_executed = False
     tool_calls_executed = 0
@@ -741,7 +764,7 @@ def run_agent_conversation_turn(
                                     scalar_to_str=deps.scalar_to_str,
                                 )
                         elif tool == "search_web":
-                            result = _run_search_web(deps, params)
+                            result = _run_search_web(deps, params, search_urls_seen)
                         elif tool == "fetch_page":
                             result = deps.fetch_page(params)
                         elif tool == "run_command":
@@ -895,7 +918,7 @@ def run_agent_conversation_turn(
                                 deps.scalar_to_str(params.get("command"), "")
                             )
                         elif tool == "search_web":
-                            result = _run_search_web(deps, params)
+                            result = _run_search_web(deps, params, search_urls_seen)
                         elif tool == "fetch_page":
                             result = deps.fetch_page(params)
                         note = "[After one user-confirmed corrected retry]\n"

@@ -15,7 +15,7 @@ import requests
 
 from agentlib.tools.python_validate import call_python_code_rejected_reason
 from agentlib.tools.turn_support import normalize_fetch_urls
-from agentlib.tools.websearch import readability_excerpt_from_html
+from agentlib.tools.pagetext import page_report
 
 FETCH_PAGE_MAX_URLS_PER_CALL = 25
 FETCH_PAGE_BODY_TEXT_MAX = 8000
@@ -673,7 +673,9 @@ def _pdf_bytes_to_text(data: bytes) -> str:
         return f"(Could not parse PDF: {e})"
 
 
-def _fetch_single_page(url: str, *, settings: Any = None) -> str:
+def _fetch_single_page(
+    url: str, *, settings: Any = None, find: str = "", max_chars: int = FETCH_PAGE_BODY_TEXT_MAX
+) -> str:
     url = _scalar_to_str(url, "").strip()
     if not url:
         return "Fetch error: empty url string."
@@ -724,8 +726,15 @@ def _fetch_single_page(url: str, *, settings: Any = None) -> str:
                         "(No extractable text from this PDF; it may be image-only or encrypted.)"
                     )
                 else:
-                    if len(pdf_text) > FETCH_PAGE_BODY_TEXT_MAX:
-                        pdf_text = pdf_text[:FETCH_PAGE_BODY_TEXT_MAX].rstrip() + "\n\n[Text truncated…]"
+                    from agentlib.tools.pagetext import select_passages
+
+                    total = len(pdf_text)
+                    pdf_text, cut = select_passages(pdf_text, find, max_chars)
+                    if cut:
+                        pdf_text += (
+                            f"\n\n[Document cut: showing {len(pdf_text)} of {total} characters. "
+                            "To see other parts, call fetch_page again with find set to what you need.]"
+                        )
                 return prefix + "Content-Type: PDF (extracted text)\n\n" + pdf_text
             return (
                 prefix
@@ -734,9 +743,7 @@ def _fetch_single_page(url: str, *, settings: Any = None) -> str:
             )
 
         raw_html = resp.text or ""
-        title, excerpt = readability_excerpt_from_html(
-            raw_html, url=final_url, max_chars=FETCH_PAGE_BODY_TEXT_MAX
-        )
+        title, excerpt = page_report(raw_html, find=find, max_chars=max_chars)
         excerpt = (excerpt or "").strip()
         if excerpt:
             parts = [prefix]
@@ -752,13 +759,23 @@ def _fetch_single_page(url: str, *, settings: Any = None) -> str:
     return f"Fetch error: could not retrieve {url!r} after retry."
 
 
-def fetch_page(url_or_params: Union[str, dict, None] = None, *, settings: Any = None) -> str:
+def fetch_page(
+    url_or_params: Union[str, dict, None] = None,
+    *,
+    settings: Any = None,
+    max_chars: int = FETCH_PAGE_BODY_TEXT_MAX,
+) -> str:
     """
-    Fetch one or more http(s) URLs.
+    Fetch one or more http(s) URLs and return their text.
 
     - Pass a string URL (single fetch; used by search_web helpers).
-    - Pass a parameters dict with ``url`` and/or ``urls`` (non-empty strings).
+    - Pass a parameters dict with ``url`` and/or ``urls`` (non-empty strings) and optionally
+      ``find``: what the caller is looking for. A page longer than its share of ``max_chars``
+      is cut to its opening plus the parts that match ``find``.
     """
+    find = ""
+    if isinstance(url_or_params, dict):
+        find = _scalar_to_str(url_or_params.get("find"), "").strip()
     urls: list[str]
     if isinstance(url_or_params, str):
         u = url_or_params.strip()
@@ -780,9 +797,10 @@ def fetch_page(url_or_params: Union[str, dict, None] = None, *, settings: Any = 
             f"(got {len(urls)}). Split into multiple tool calls."
         )
 
+    per_page = max(1500, (int(max_chars) - 300) // len(urls))
     parts_out: list[str] = []
     for i, u in enumerate(urls, start=1):
-        block = _fetch_single_page(u, settings=settings)
+        block = _fetch_single_page(u, settings=settings, find=find, max_chars=per_page)
         if len(urls) > 1:
             header = f"=== Page {i}/{len(urls)} ===\n"
             parts_out.append(header + block)
@@ -910,7 +928,9 @@ def search_web(query, params: Optional[dict] = None, *, settings=None) -> str:
     )
 
 
-def search_web_fetch_top(query, params: Optional[dict] = None, *, settings=None) -> str:
+def search_web_fetch_top(
+    query, params: Optional[dict] = None, *, settings=None, max_chars: int = 12000
+) -> str:
     from . import websearch
 
     def _fp(u: str) -> str:
@@ -921,5 +941,6 @@ def search_web_fetch_top(query, params: Optional[dict] = None, *, settings=None)
         params=params,
         settings=settings,
         fetch_page=_fp,
+        max_chars=max_chars,
     )
 

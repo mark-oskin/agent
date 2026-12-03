@@ -205,13 +205,13 @@ def run_main(
         monkeypatch.setattr(
             tool_builtins,
             "search_web_fetch_top",
-            lambda query, params=None, settings=None: stub_search_web_fetch_top(query),
+            lambda query, params=None, settings=None, max_chars=0: stub_search_web_fetch_top(query),
         )
     if stub_fetch_page is not None:
         from agentlib.coercion import scalar_to_str as _scalar_to_str
         from agentlib.tools import turn_support as _turn_support
 
-        def _stub_fetch(url_or_params, settings=None):  # noqa: ARG001
+        def _stub_fetch(url_or_params, settings=None, max_chars=0):  # noqa: ARG001
             if isinstance(url_or_params, dict):
                 urls = _turn_support.normalize_fetch_urls(
                     url_or_params, scalar_to_str_fn=_scalar_to_str

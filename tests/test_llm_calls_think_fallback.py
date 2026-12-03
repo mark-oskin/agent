@@ -225,3 +225,48 @@ def test_call_ollama_plaintext_retries_without_think_on_400(monkeypatch):
     assert bodies[0].get("think") == "medium"
     assert bodies[1].get("think") is False
     assert text == "plain ok"
+
+
+def test_call_ollama_chat_retries_once_on_500(monkeypatch):
+    """Ollama returns 500 when it cannot parse the model's tool call; asking again usually works."""
+    from agentlib.llm import calls as calls_mod
+
+    posts: list[int] = []
+    agent_line = json.dumps({"message": {"content": '{"action":"answer","answer":"ok"}'}, "done": True})
+
+    class _Resp500(_StreamResp):
+        def raise_for_status(self):
+            e = HTTPError()
+            e.response = MagicMock(status_code=500)
+            raise e
+
+    def fake_post(url, json=None, **kwargs):
+        posts.append(1)
+        if len(posts) == 1:
+            return _Resp500(fail_raise=False, line=agent_line)
+        return _StreamResp(fail_raise=False, line=agent_line)
+
+    monkeypatch.setattr(calls_mod.requests, "post", fake_post)
+    raw = call_ollama_chat(
+        [{"role": "user", "content": "hi"}],
+        primary_profile=default_primary_llm_profile(),
+        enabled_tools=None,
+        verbose=0,
+        ollama_base_url="http://localhost:11434",
+        ollama_model="dummy:latest",
+        ollama_think_value=False,
+        ollama_debug=False,
+        merge_stream_message_chunks=lambda lines_iter, stream_chunks=False: streaming.merge_stream_message_chunks(
+            lines_iter,
+            stream_chunks=stream_chunks,
+            show_thinking_enabled=lambda: False,
+        ),
+        ollama_usage_from_chat_response=streaming.ollama_usage_from_chat_response,
+        message_to_agent_json_text=_msg_to_json,
+        verbose_emit_final_agent_readable=lambda _t: None,
+        format_ollama_usage_line=lambda _u: "",
+        set_last_ollama_usage=lambda _u: None,
+        call_hosted_agent_chat_impl=lambda *a, **k: "{}",
+    )
+    assert len(posts) == 2
+    assert json.loads(raw).get("answer") == "ok"

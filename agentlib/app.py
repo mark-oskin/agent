@@ -846,12 +846,6 @@ class AgentApp:
                 call_ollama_plaintext=lambda msgs, model: self.call_ollama_plaintext(msgs, model),
                 ollama_model=self.ollama_model(),
                 chars_per_token_estimator=self._chars_per_token_estimator,
-                summarize_conversation_fn=lambda **kwargs: summarize_conversation_for_context(
-                    **kwargs,
-                    call_hosted_chat_plain=self.call_hosted_chat_plain,
-                    call_ollama_plaintext=lambda msgs, model: self.call_ollama_plaintext(msgs, model),
-                    ollama_model=self.ollama_model(),
-                ),
             )
 
         deps = ConversationTurnDeps(
@@ -900,10 +894,17 @@ class AgentApp:
             search_web=lambda query, params=None: tool_builtins.search_web(
                 query, params=params, settings=self.settings
             ),
+            # Web results are sized to the model's context (a little under the per-result cap,
+            # so the tool's own "page cut" note survives instead of a blunt truncation).
             search_web_fetch_top=lambda query, params=None: tool_builtins.search_web_fetch_top(
-                query, params=params, settings=self.settings
+                query,
+                params=params,
+                settings=self.settings,
+                max_chars=int(self.tool_output_budget(None) * 0.9),
             ),
-            fetch_page=lambda p: tool_builtins.fetch_page(p, settings=self.settings),
+            fetch_page=lambda p: tool_builtins.fetch_page(
+                p, settings=self.settings, max_chars=int(self.tool_output_budget(None) * 0.9)
+            ),
             run_command=tool_builtins.run_command,
             use_git=tool_builtins.use_git,
             write_file=tool_builtins.write_file,

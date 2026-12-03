@@ -258,6 +258,10 @@ def ensure_tool_defaults(tool: str, params: dict, user_query: str, *, scalar_to_
     if tool in ("grep", "find_files"):
         if not st(p.get("path"), "").strip():
             p["path"] = "."
+    if tool == "fetch_page":
+        # A long page is cut to what matters; the user's question says what that is.
+        if not st(p.get("find"), "").strip() and uq:
+            p["find"] = uq[:200]
     return p
 
 
@@ -420,6 +424,12 @@ def tool_params_fingerprint(
     return f"{tool}\0{json.dumps(params, sort_keys=True, ensure_ascii=False)}"
 
 
+_WEB_PAGES_NOTE = (
+    "State only what these pages say. If they do not give the answer, say so or fetch "
+    "another page; do not fill the gap from memory."
+)
+
+
 def web_tool_result_followup_hint(tool: str, result: str) -> str:
     """
     Short, tool-specific nudge when web tools return errors or no usable data,
@@ -436,6 +446,7 @@ def web_tool_result_followup_hint(tool: str, result: str) -> str:
                 "URL (official docs, archive, or a different path). Use your enabled web search tool to find a "
                 "credible page if you do not have a working link. Do not use run_command with curl/wget."
             )
+        return _WEB_PAGES_NOTE
     if t == "search_web":
         if "No results found" in r:
             return (
@@ -447,6 +458,12 @@ def web_tool_result_followup_hint(tool: str, result: str) -> str:
                 "DuckDuckGo may be rate-limiting. Rely on Wikipedia/inline results if present, "
                 "or use fetch_page on a URL from the user or a known-credible source."
             )
+        if "[Fetched excerpts]" in r:
+            return _WEB_PAGES_NOTE
+        return (
+            "These are titles and snippets only, not the pages. Fetch a page before stating "
+            "facts from it."
+        )
     return ""
 
 

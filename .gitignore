@@ -14,3 +14,6 @@ wheels/
 
 # Nested repo: company site sources + FTP deploy (see website/README.md)
 website/
+
+# Eval run results (python -m evals)
+evals/results/

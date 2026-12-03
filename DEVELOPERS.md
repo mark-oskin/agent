@@ -183,6 +183,25 @@ Transcript load/save JSON helpers: **`agentlib/context/io.py`** (`load_context_m
 
 **`build_embedded_session()`** and **`fork_embedded_session()`** are exported from **`agentlib`**. Each lane in **`agent_tui.py`** and the shipped demo **`agent_embedded.py`** use this path. Pass **`emit=...`** to **`AgentSession.execute_line`** for streaming UI events. The thin **`agent.py`** CLI shim does not re-export embedding helpers — import **`agentlib`** directly.
 
+## Evals (`python -m evals`)
+
+`tests/` checks the code with the model mocked out. `evals/` checks what a real model does with the product: each case is a short task (a prompt or a few turns, some starting files, sometimes a fake offline web) and checks on the outcome (the answer, the files left behind, which tools were called).
+
+```bash
+uv run python -m evals                          # every case, model from ~/.agent.json
+uv run python -m evals --model gemma4:12b-mlx   # another model (repeatable)
+uv run python -m evals --case 'web_*' -n 3      # some cases, three runs each
+uv run python -m evals --mode both              # native and JSON tool calls
+uv run python -m evals --baseline evals/results/<file>.json   # what got worse since then
+uv run python -m evals --list
+```
+
+- **Run it before and after** a change to prompts, tool descriptions, tool output, the turn loop or stream handling, on a large and a small model. Small models are not deterministic, so use `-n 3` or more and compare pass counts, not single runs.
+- Each run is a fresh process with its own work directory and prefs, killed at the case's time limit. Results go to `evals/results/` (not committed).
+- **Adding a case** (`evals/cases.py`): keep it under a minute, and make the right answer something the model cannot know from memory (an invented fact in a file, an invented event on the fake web). When a real failure is found and fixed, add the case that would have caught it, and confirm it fails on the old code.
+- Web cases use `FakeWeb` (search results and pages defined in the case); no request leaves the machine.
+- Every case also fails on an unanswered turn, a leaked chat-template token, or a raw tool call shown as the answer.
+
 ## Packaging / install
 
 The project defines console script entry points in `pyproject.toml`:

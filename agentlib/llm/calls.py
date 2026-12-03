@@ -506,6 +506,10 @@ def call_ollama_chat(
                     sink_emit({"type": "warning", "text": _THINK_FALLBACK_WARNING})
                     body = {**body, "think": False}
                     continue
+                if attempt == 0 and getattr(e.response, "status_code", 0) == 500:
+                    # Ollama answers 500 when it cannot parse the tool call the model wrote.
+                    # Output is sampled, so asking again usually produces a well-formed one.
+                    continue
                 raise
         return "", None, False, last_msg
 

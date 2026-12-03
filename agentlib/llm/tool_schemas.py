@@ -61,7 +61,10 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "fetch_top_n": {
                 "type": "integer",
-                "description": "Also fetch the text of this many top result pages (1–10).",
+                "description": (
+                    "Also fetch the text of this many top result pages (1–10). "
+                    "Long pages are cut to the parts that match the query."
+                ),
                 "minimum": 1,
                 "maximum": 10,
             },
@@ -143,6 +146,13 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "type": "array",
                 "items": {"type": "string"},
                 "description": "Multiple http(s) URLs to fetch (batch limit applies).",
+            },
+            "find": {
+                "type": "string",
+                "description": (
+                    "What you are looking for on the page, in a few words. A long page is cut "
+                    "to its opening plus the parts that match this."
+                ),
             },
         },
         "additionalProperties": False,
