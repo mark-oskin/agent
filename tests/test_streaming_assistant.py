@@ -395,3 +395,33 @@ def test_streamed_json_answer_only_ever_grows(monkeypatch):
     assert texts[-1] == 'Line one.\nSay "hi" caf\u00e9 done'
     assert all(b.startswith(a) for a, b in zip(texts, texts[1:]))
     assert not any(e["type"] == "answer_reset" for e in events)
+
+
+def test_reply_ends_at_a_leaked_chat_template_token(monkeypatch):
+    """A model that prints its stop token and invents the next turns is cut off there."""
+    emitted: list[dict] = []
+    monkeypatch.setattr(llm_streaming, "sink_emit", lambda ev: emitted.append(dict(ev)))
+    chunks = ["Joe Biden.", "\n<|im", "_end|>\n<|im_start|>user\n", "yes, 2026!", "<|im_end|>"]
+    consumed: list[str] = []
+
+    def lines():
+        for c in chunks:
+            consumed.append(c)
+            yield json.dumps({"message": {"content": c}, "done": False})
+
+    msg, _usage, _ = llm_streaming.merge_stream_message_chunks(
+        lines(), stream_user_visible=True, show_thinking_enabled=lambda: False
+    )
+    assert msg["content"] == "Joe Biden."
+    assert consumed == chunks[:3]  # the stream is dropped as soon as the token is seen
+    shown = [e["text"] for e in emitted if e.get("type") == "answer"]
+    assert shown and all("<" not in t for t in shown)
+    assert not any(e.get("type") == "warning" for e in emitted)
+
+
+def test_chat_template_token_inside_a_json_reply_is_left_alone(monkeypatch):
+    content = '{"action":"answer","answer":"ChatML ends a turn with <|im_end|>."}'
+    events = _stream_events(monkeypatch, [{"content": content}])
+    assert [e["text"] for e in events if e["type"] == "answer"][-1] == (
+        "ChatML ends a turn with <|im_end|>."
+    )

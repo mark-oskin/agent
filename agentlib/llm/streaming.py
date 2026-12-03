@@ -407,6 +407,32 @@ def _apply_content_chunk(
     _emit_visible_answer_delta(acc_content, state, stream_user_visible=stream_user_visible)
 
 
+# Chat-template control tokens. A model whose stop token is not honoured (usually a wrong
+# template in the model package) prints these as text and then keeps going, inventing the
+# user's next message and answering it. The reply ends where the first one appears.
+_TURN_MARKER_RE = re.compile(
+    r"<\|(?:im_end|im_start|eot_id|start_header_id|end_header_id|endoftext|end_of_text|end|"
+    r"user|assistant|system)\|>|<end_of_turn>|<start_of_turn>"
+)
+_PARTIAL_TURN_MARKER_RE = re.compile(r"<(?:\|[a-z_]*\|?|[a-z_]*)$")
+
+
+def leaked_turn_marker_index(content: str) -> Optional[int]:
+    """Where a leaked chat-template token starts in a prose reply, or None."""
+    if not content or content.lstrip().startswith("{"):
+        # JSON replies are grammar-constrained, and may quote such tokens inside file content.
+        return None
+    m = _TURN_MARKER_RE.search(content)
+    return m.start() if m else None
+
+
+def _without_partial_turn_marker(content: str) -> str:
+    """Hold back a trailing ``<|im_`` so a marker split across chunks never reaches the screen."""
+    if content.lstrip().startswith("{"):
+        return content
+    return _PARTIAL_TURN_MARKER_RE.sub("", content)
+
+
 _RUNAWAY_CHECK_EVERY = 64
 _RUNAWAY_BLANK_CHARS = 400
 _RUNAWAY_REPEAT_CHARS = 1500
@@ -482,14 +508,21 @@ def merge_stream_message_chunks(
             if _stream_content_is_fresh_json_object(prev_content, chunk) and merged_content == chunk:
                 vis.reset_answer_stream(stream_user_visible=stream_user_visible)
             acc["content"] = merged_content
+            marker_at = leaked_turn_marker_index(merged_content)
+            if marker_at is not None:
+                acc["content"] = merged_content[:marker_at].rstrip()
             _apply_content_chunk(
-                acc["content"],
+                _without_partial_turn_marker(acc["content"]),
                 chunk,
                 stream_chunks=stream_chunks,
                 stream_user_visible=stream_user_visible,
                 state=vis,
                 tool_calls=tool_calls,
             )
+            if marker_at is not None:
+                # Leaving the loop closes the HTTP response, which stops the generation.
+                stopped_runaway = True
+                break
         if msg.get("thinking"):
             tchunk = msg["thinking"]
             acc["thinking"] = _merge_stream_content(acc["thinking"], tchunk)

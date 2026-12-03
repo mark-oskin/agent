@@ -10,7 +10,12 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import warnings
 from typing import Optional
+
+# urllib3 warns at import time on macOS system Python (LibreSSL). This has to be in place before
+# the first ``import requests`` in the process, which is the dependency check below.
+warnings.filterwarnings("ignore", message=r"urllib3 v2 only supports OpenSSL")
 
 _BOOTSTRAP_ENV = "AGENT_BOOTSTRAP"
 

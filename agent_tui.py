@@ -73,16 +73,6 @@ import _bootstrap
 
 _bootstrap.ensure_runtime(__file__, uv_extra="tui")
 
-import warnings
-
-# Emitted from urllib3/__init__.py on macOS LibreSSL; filter before anything imports urllib3.
-warnings.filterwarnings(
-    "ignore",
-    message=r"urllib3 v2 only supports OpenSSL.*",
-    category=Warning,
-    module=r"urllib3(\..*)?",
-)
-
 import argparse
 import ctypes
 import json
