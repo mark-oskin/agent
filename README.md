@@ -112,6 +112,8 @@ uv run --extra tui python agent_tui.py --agent Planner:llama3.2:latest --agent C
 
 Repeat **`--agent LABEL` or `--agent LABEL:MODEL`** for more lanes. Omit **`:MODEL`** to use your default primary model from prefs.
 
+The TUI takes its colours from your terminal's colour scheme (it asks the terminal at startup). Use **`--theme NAME`** for a fixed Textual theme instead, for example **`--theme textual-dark`** or **`--theme nord`**.
+
 **Keyboard (prompt):** **Enter** send · **Shift+Enter** / **Ctrl+J** newline · **Tab** complete slash commands (lists ambiguous choices in the transcript) · **↑/↓** history on first/last line · **Ctrl+↑/↓** always recall · **Ctrl+C** clear typed input (or copy selection when empty; during a turn, **Ctrl+C** twice cancels) · **Ctrl+Q** quit · **Ctrl+S** toggle agent sidebar.
 
 | Command | Purpose |

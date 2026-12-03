@@ -575,8 +575,12 @@ class AgentTuiApp(App[None]):
         verbose: int = 0,
         agent_specs: Optional[List[str]] = None,
         debug_llm_log_path: Optional[str] = None,
+        theme: str = "terminal",
+        terminal_colors: Optional[dict] = None,
     ) -> None:
         super().__init__()
+        self._theme_choice = theme
+        self._terminal_colors = terminal_colors or {}
         from agentlib.debug_llm_log import set_debug_llm_log_path
 
         set_debug_llm_log_path(debug_llm_log_path)
@@ -669,7 +673,29 @@ class AgentTuiApp(App[None]):
             tab_behavior="indent",
         )
 
+    def _apply_theme_choice(self) -> None:
+        """Use the terminal's own colours ("terminal"), or a named Textual theme."""
+        choice = self._theme_choice
+        if choice != "terminal":
+            if choice in self.available_themes:
+                self.theme = choice
+            return
+        from agentlib import terminal_colors
+
+        theme = terminal_colors.textual_theme_from_colors(self._terminal_colors)
+        if theme is None:
+            return  # the terminal did not say; keep Textual's default
+        self.register_theme(theme)
+        rich_theme = terminal_colors.rich_terminal_theme_from_colors(self._terminal_colors)
+        if rich_theme is not None:
+            if theme.dark:
+                self.ansi_theme_dark = rich_theme
+            else:
+                self.ansi_theme_light = rich_theme
+        self.theme = theme.name
+
     def on_mount(self) -> None:
+        self._apply_theme_choice()
         from agentlib import build_embedded_session
         from agentlib.llm.profile import LlmProfile
         from tools import lanes as lanes_tools
@@ -2258,8 +2284,22 @@ def main(argv: Optional[list[str]] = None) -> int:
         metavar="LABEL[:MODEL]",
         help="Agent slot (repeat). Examples: Planner:llama3.2:latest or Research",
     )
+    p.add_argument(
+        "--theme",
+        default="terminal",
+        metavar="NAME",
+        help="Colours: 'terminal' (default) matches the terminal's colour scheme; "
+        "or a Textual theme name such as textual-dark, nord, gruvbox, ansi-dark.",
+    )
     args = p.parse_args(argv)
+    colors = {}
+    if args.theme == "terminal":
+        from agentlib.terminal_colors import query_terminal_colors
+
+        colors = query_terminal_colors()  # before Textual takes over the terminal
     AgentTuiApp(
+        theme=args.theme,
+        terminal_colors=colors,
         verbose=int(args.verbose),
         agent_specs=args.agents,
         debug_llm_log_path=args.debug_llm_log,
