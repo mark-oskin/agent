@@ -230,32 +230,6 @@ def _stream_content_is_fresh_json_object(acc: str, chunk: str) -> bool:
     return bool(_AGENT_OBJECT_START.match(chunk))
 
 
-def merge_visible_answer_text(acc: str, chunk: str) -> str:
-    """
-    Merge user-visible answer tokens for live TUI/REPL display.
-
-    Handles cumulative chunks, suffix-prefix overlap, and model restarts
-    (e.g. acc ``2 + 2 equals 4. `` plus chunk ``+ 2 equals 4.``).
-    """
-    if not chunk:
-        return acc
-    if not acc:
-        return chunk
-    if chunk.startswith(acc):
-        return chunk
-    if acc.startswith(chunk):
-        return acc
-    if acc.endswith(chunk):
-        return acc
-    max_k = min(len(acc), len(chunk))
-    for k in range(max_k, 1, -1):
-        if acc[-k:] == chunk[:k]:
-            return acc + chunk[k:]
-    if len(chunk) >= 4 and chunk in acc:
-        return acc
-    return acc + chunk
-
-
 def _merge_stream_content(acc: str, chunk: str) -> str:
     return merge_stream_content(acc, chunk)
 
@@ -273,8 +247,8 @@ def _content_indicates_tool_call(content: str, tool_calls) -> bool:
 
 @dataclass
 class _VisibleStreamState:
-    answer_emitted_len: int = 0
     answer_emitted_snapshot: str = ""
+    thinking_open: bool = False
     tool_mode: Optional[bool] = None
     streamed_content: bool = False
     gen_rate: GenRateTracker = field(default_factory=GenRateTracker)
@@ -283,12 +257,27 @@ class _VisibleStreamState:
     cpt_estimator: Optional[CharsPerTokenEstimator] = None
 
     def reset_answer_stream(self, *, stream_user_visible: bool = False) -> None:
-        """Forget Draft deltas after the model restarts its JSON object."""
-        self.answer_emitted_len = 0
+        """The model restarted its reply: what was shown so far is superseded."""
+        had_text = bool(self.answer_emitted_snapshot)
         self.answer_emitted_snapshot = ""
         self.tool_mode = None
-        if stream_user_visible:
+        if stream_user_visible and had_text:
             sink_emit({"type": "answer_reset"})
+
+    def finish_answer_stream(self, *, stream_user_visible: bool = False) -> None:
+        """The generation ended: the reply text shown for it is complete."""
+        if stream_user_visible and self.answer_emitted_snapshot:
+            sink_emit({"type": "answer_commit"})
+        self.answer_emitted_snapshot = ""
+
+    def show_thinking(self, chunk: str) -> None:
+        self.thinking_open = True
+        sink_emit({"type": "thinking", "text": chunk, "end": "", "partial": True})
+
+    def finish_thinking(self) -> None:
+        if self.thinking_open:
+            self.thinking_open = False
+            sink_emit({"type": "thinking_done"})
 
 
 def _emit_gen_rate(state: _VisibleStreamState, *, stream_user_visible: bool) -> None:
@@ -364,37 +353,15 @@ def _emit_visible_answer_text(
     *,
     stream_user_visible: bool,
 ) -> None:
-    if not answer:
+    if not answer or answer == state.answer_emitted_snapshot:
         return
-    if state.answer_emitted_len > 0:
-        if len(answer) < state.answer_emitted_len:
-            state.reset_answer_stream(stream_user_visible=stream_user_visible)
-        elif (
-            state.answer_emitted_snapshot
-            and not answer.startswith(state.answer_emitted_snapshot)
-        ):
-            merged = merge_visible_answer_text(state.answer_emitted_snapshot, answer)
-            if merged.startswith(state.answer_emitted_snapshot):
-                answer = merged
-            else:
-                state.reset_answer_stream(stream_user_visible=stream_user_visible)
-    if len(answer) <= state.answer_emitted_len:
-        return
-    delta = answer[state.answer_emitted_len :]
-    state.answer_emitted_len = len(answer)
+    prev = state.answer_emitted_snapshot
+    if prev and not answer.startswith(prev):
+        state.reset_answer_stream(stream_user_visible=stream_user_visible)
+        prev = ""
+    delta = answer[len(prev) :]
     state.answer_emitted_snapshot = answer
-    if not delta:
-        return
-    sink_emit(
-        {
-            "type": "answer",
-            "text": answer,
-            "end": "",
-            "partial": True,
-            "flush": True,
-            "full_snapshot": True,
-        }
-    )
+    sink_emit({"type": "answer", "text": answer, "end": "", "partial": True, "flush": True})
     _assistant_answer_streamed.set(True)
     state.streamed_content = True
     if not state.has_ollama_eval and not state.tool_mode:
@@ -473,7 +440,7 @@ def merge_stream_message_chunks(
     *,
     stream_chunks: bool = False,
     stream_user_visible: bool = False,
-    agent_stream_thinking_enabled: Callable[[], bool],
+    show_thinking_enabled: Callable[[], bool],
     ollama_usage_from_chat_response_fn: Callable[[dict], Optional[dict]] = ollama_usage_from_chat_response,
     chars_per_token_estimator: Optional[CharsPerTokenEstimator] = None,
 ) -> Tuple[dict, Optional[dict], bool]:
@@ -481,9 +448,7 @@ def merge_stream_message_chunks(
     acc = {"role": "assistant", "content": "", "thinking": ""}
     tool_calls = None
     usage: Optional[dict] = None
-    show_thinking = agent_stream_thinking_enabled()
-    thinking_started = False
-    done_thinking_banner_printed = False
+    show_thinking = show_thinking_enabled()
     saw_done = False
     stopped_runaway = False
     chunks_seen = 0
@@ -511,9 +476,7 @@ def merge_stream_message_chunks(
         msg = data.get("message") or {}
         if msg.get("content"):
             chunk = msg["content"]
-            if show_thinking and thinking_started and not done_thinking_banner_printed:
-                sink_emit({"type": "thinking", "text": "\n\n[Done thinking]\n", "end": "", "partial": True})
-                done_thinking_banner_printed = True
+            vis.finish_thinking()
             prev_content = acc["content"]
             merged_content = _merge_stream_content(prev_content, chunk)
             if _stream_content_is_fresh_json_object(prev_content, chunk) and merged_content == chunk:
@@ -531,10 +494,7 @@ def merge_stream_message_chunks(
             tchunk = msg["thinking"]
             acc["thinking"] = _merge_stream_content(acc["thinking"], tchunk)
             if show_thinking:
-                if not thinking_started:
-                    sink_emit({"type": "thinking", "text": "\n[Thinking]\n", "end": "", "partial": True})
-                    thinking_started = True
-                sink_emit({"type": "thinking", "text": tchunk, "end": "", "partial": True})
+                vis.show_thinking(tchunk)
             _record_thinking_chunk_tokens(tchunk, vis, stream_user_visible=stream_user_visible)
         if msg.get("tool_calls"):
             tool_calls = merge_partial_tool_calls(tool_calls, msg["tool_calls"])
@@ -558,6 +518,8 @@ def merge_stream_message_chunks(
                 acc["content"] = acc["content"].rstrip()
                 stopped_runaway = True
                 break
+    vis.finish_thinking()
+    vis.finish_answer_stream(stream_user_visible=stream_user_visible)
     if not saw_done and not stopped_runaway:
         sink_emit(
             {
@@ -580,15 +542,13 @@ def merge_hosted_stream_chunks(
     *,
     stream_chunks: bool = False,
     stream_user_visible: bool = False,
-    agent_stream_thinking_enabled: Callable[[], bool],
+    show_thinking_enabled: Callable[[], bool],
     chars_per_token_estimator: Optional[CharsPerTokenEstimator] = None,
 ) -> Tuple[dict, Optional[dict], bool]:
     """Merge OpenAI-style chat completion SSE into one assistant message dict."""
     acc = {"role": "assistant", "content": "", "thinking": ""}
     tool_calls = None
-    show_thinking = agent_stream_thinking_enabled()
-    thinking_started = False
-    done_thinking_banner_printed = False
+    show_thinking = show_thinking_enabled()
     vis = _VisibleStreamState(cpt_estimator=chars_per_token_estimator)
     for data in sse_iter:
         if not isinstance(data, dict):
@@ -604,9 +564,7 @@ def merge_hosted_stream_chunks(
             delta = {}
         chunk = delta.get("content") or ""
         if chunk:
-            if show_thinking and thinking_started and not done_thinking_banner_printed:
-                sink_emit({"type": "thinking", "text": "\n\n[Done thinking]\n", "end": "", "partial": True})
-                done_thinking_banner_printed = True
+            vis.finish_thinking()
             prev_content = acc["content"]
             merged_content = _merge_stream_content(prev_content, chunk)
             if _stream_content_is_fresh_json_object(prev_content, chunk) and merged_content == chunk:
@@ -625,10 +583,7 @@ def merge_hosted_stream_chunks(
             if tchunk:
                 acc["thinking"] = _merge_stream_content(acc["thinking"], tchunk)
                 if show_thinking:
-                    if not thinking_started:
-                        sink_emit({"type": "thinking", "text": "\n[Thinking]\n", "end": "", "partial": True})
-                        thinking_started = True
-                    sink_emit({"type": "thinking", "text": tchunk, "end": "", "partial": True})
+                    vis.show_thinking(tchunk)
                 _record_thinking_chunk_tokens(tchunk, vis, stream_user_visible=stream_user_visible)
         if delta.get("tool_calls"):
             tool_calls = merge_partial_tool_calls(tool_calls, delta["tool_calls"])
@@ -637,6 +592,8 @@ def merge_hosted_stream_chunks(
         if choice0.get("finish_reason") is not None:
             _emit_gen_rate(vis, stream_user_visible=stream_user_visible)
             break
+    vis.finish_thinking()
+    vis.finish_answer_stream(stream_user_visible=stream_user_visible)
     if tool_calls is not None:
         acc["tool_calls"] = tool_calls
     return acc, None, vis.streamed_content

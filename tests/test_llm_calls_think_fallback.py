@@ -97,7 +97,7 @@ def test_call_ollama_chat_retries_without_think_on_400(monkeypatch):
         merge_stream_message_chunks=lambda lines_iter, stream_chunks=False: streaming.merge_stream_message_chunks(
             lines_iter,
             stream_chunks=stream_chunks,
-            agent_stream_thinking_enabled=lambda: False,
+            show_thinking_enabled=lambda: False,
         ),
         ollama_usage_from_chat_response=streaming.ollama_usage_from_chat_response,
         message_to_agent_json_text=_msg_to_json,
@@ -174,7 +174,7 @@ def test_call_ollama_chat_routes_hosted_profile_to_openai_chat_completions(monke
         merge_stream_message_chunks=lambda lines_iter, stream_chunks=False: streaming.merge_stream_message_chunks(
             lines_iter,
             stream_chunks=stream_chunks,
-            agent_stream_thinking_enabled=lambda: False,
+            show_thinking_enabled=lambda: False,
         ),
         ollama_usage_from_chat_response=streaming.ollama_usage_from_chat_response,
         message_to_agent_json_text=_msg_to_json,
@@ -186,7 +186,7 @@ def test_call_ollama_chat_routes_hosted_profile_to_openai_chat_completions(monke
             sse_iter,
             stream_chunks=stream_chunks,
             stream_user_visible=False,
-            agent_stream_thinking_enabled=lambda: False,
+            show_thinking_enabled=lambda: False,
         ),
     )
 
@@ -217,7 +217,7 @@ def test_call_ollama_plaintext_retries_without_think_on_400(monkeypatch):
         merge_stream_message_chunks=lambda lines_iter, stream_chunks=False: streaming.merge_stream_message_chunks(
             lines_iter,
             stream_chunks=stream_chunks,
-            agent_stream_thinking_enabled=lambda: False,
+            show_thinking_enabled=lambda: False,
         ),
     )
 

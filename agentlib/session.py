@@ -103,6 +103,13 @@ class _LoadedReplExtension:
 _IMPORT_INSTRUCTION_ERROR = object()
 
 
+# Display options switched with ``/set enable|disable <name>`` (stored as ``agent.<name>``).
+_DISPLAY_FEATURES = {
+    "streaming": "reply text appears while the model writes it",
+    "show_thinking": "the model's reasoning is shown when it sends any",
+}
+
+
 @dataclass
 class SessionLineResult:
     output: str = ""
@@ -177,7 +184,7 @@ class AgentSession:
         ollama_request_think_value: Callable[[], object],
         agent_thinking_level: Callable[[], str],
         agent_thinking_enabled_default_false: Callable[[], bool],
-        agent_stream_thinking_enabled: Callable[[], bool],
+        show_thinking_enabled: Callable[[], bool],
         verbose_ack_message: Callable[[int], str],
         parse_while_repl_tokens: Callable[[list[str]], tuple[int, str, list[str]]],
         call_while_condition_judge: Callable[..., int],
@@ -284,7 +291,7 @@ class AgentSession:
         self._ollama_request_think_value = ollama_request_think_value
         self._agent_thinking_level = agent_thinking_level
         self._agent_thinking_enabled_default_false = agent_thinking_enabled_default_false
-        self._agent_stream_thinking_enabled = agent_stream_thinking_enabled
+        self._show_thinking_enabled = show_thinking_enabled
         self._verbose_ack_message = verbose_ack_message
         self._parse_while_repl_tokens = parse_while_repl_tokens
         self._call_while_condition_judge = call_while_condition_judge
@@ -3035,7 +3042,7 @@ class AgentSession:
                 "Usage:\n"
                 "  /set save\n"
                 "  /set model <ollama-model>   (local Ollama only; for hosted/Grok use /set primary llm hosted …)\n"
-                "  /set enable|disable <feature>   (second_opinion, stream_thinking, show_draft, verbose, …)\n"
+                "  /set enable|disable <feature>   (second_opinion, streaming, show_thinking, verbose, …)\n"
                 "  /set tools <tool|toolset> enable|disable\n"
                 "  /set tools list|reload|describe …\n"
                 "  /set system_prompt ...\n"
@@ -3633,7 +3640,7 @@ class AgentSession:
             if len(toks) < 3:
                 sink_print_compat(
                     "Usage: /set enable <feature>\n"
-                    "  Examples: /set enable second_opinion   /set enable stream_thinking\n"
+                    "  Examples: /set enable second_opinion   /set enable show_thinking\n"
                     "  Tools: /set tools <tool or phrase> enable   (see /set tools)"
                 )
                 return SessionLineResult()
@@ -3646,29 +3653,9 @@ class AgentSession:
                 self.second_opinion_on = True
                 sink_print_compat("second_opinion enabled for this session.")
                 return SessionLineResult()
-            if feat in (
-                "stream_assistant",
-                "streamassistant",
-                "stream_answer",
-                "streamanswer",
-                "assistant_stream",
-            ):
-                self._settings_set(("agent", "stream_assistant"), True)
-                sink_print_compat(
-                    "stream_assistant enabled for this session (streams answer text during generation). Use /set save to persist."
-                )
-                return SessionLineResult()
-            if feat in ("stream_thinking", "streamthinking", "stream_think", "thinking_stream", "showthinking", "show_thinking"):
-                self._settings_set(("agent", "stream_thinking"), True)
-                sink_print_compat(
-                    "stream_thinking enabled for this session (streams model thinking when available). Use /set save to persist."
-                )
-                return SessionLineResult()
-            if feat in ("show_draft", "showdraft", "draft", "draft_label"):
-                self._settings_set(("agent", "show_draft"), True)
-                sink_print_compat(
-                    "show_draft enabled for this session (live Draft: label while streaming answers). Use /set save to persist."
-                )
+            if feat in _DISPLAY_FEATURES:
+                self._settings_set(("agent", feat), True)
+                sink_print_compat(f"{feat} enabled ({_DISPLAY_FEATURES[feat]}). Use /set save to persist.")
                 return SessionLineResult()
             if feat in (
                 "native_tool_calls",
@@ -3692,7 +3679,7 @@ class AgentSession:
             if len(toks) < 3:
                 sink_print_compat(
                     "Usage: /set disable <feature>\n"
-                    "  Examples: /set disable second_opinion   /set disable stream_thinking\n"
+                    "  Examples: /set disable second_opinion   /set disable show_thinking\n"
                     "  Tools: /set tools <tool or phrase> disable   (see /set tools)"
                 )
                 return SessionLineResult()
@@ -3705,25 +3692,9 @@ class AgentSession:
                 self.second_opinion_on = False
                 sink_print_compat("second_opinion disabled for this session.")
                 return SessionLineResult()
-            if feat in (
-                "stream_assistant",
-                "streamassistant",
-                "stream_answer",
-                "streamanswer",
-                "assistant_stream",
-            ):
-                self._settings_set(("agent", "stream_assistant"), False)
-                sink_print_compat("stream_assistant disabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if feat in ("stream_thinking", "streamthinking", "stream_think", "thinking_stream", "showthinking", "show_thinking"):
-                self._settings_set(("agent", "stream_thinking"), False)
-                sink_print_compat("stream_thinking disabled for this session. Use /set save to persist.")
-                return SessionLineResult()
-            if feat in ("show_draft", "showdraft", "draft", "draft_label"):
-                self._settings_set(("agent", "show_draft"), False)
-                sink_print_compat(
-                    "show_draft disabled for this session (stream answer text without Draft: label; Final: still shown). Use /set save to persist."
-                )
+            if feat in _DISPLAY_FEATURES:
+                self._settings_set(("agent", feat), False)
+                sink_print_compat(f"{feat} disabled. Use /set save to persist.")
                 return SessionLineResult()
             if feat == "verbose":
                 self.verbose = 0
@@ -3784,7 +3755,7 @@ class AgentSession:
                     "Notes:\n"
                     "  - This controls the Ollama request `think` field (bool or level string).\n"
                     "  - Some models ignore booleans and require levels; others support both.\n"
-                    "  - thinking on/level also enables stream_thinking automatically (use /set disable stream_thinking to hide).\n"
+                    "  - The reasoning is shown while it arrives; /set disable show_thinking hides it.\n"
                     "  - Use /set save to persist.\n"
                 )
                 return SessionLineResult()
@@ -3794,14 +3765,14 @@ class AgentSession:
                 lvl = self._agent_thinking_level()
                 on = self._agent_thinking_enabled_default_false()
                 st = "on" if on else "off"
-                stream_on = self._agent_stream_thinking_enabled()
+                shown = self._show_thinking_enabled()
                 detail = (
                     f"thinking: {st}; level: {lvl or '(none)'}; "
-                    f"ollama think value: {think_v!r}; stream_thinking: {stream_on}"
+                    f"ollama think value: {think_v!r}; show_thinking: {shown}"
                 )
                 conclusion = (
                     "Extended thinking is ENABLED for this session "
-                    "(Ollama `think` is active; UI may show [Thinking] when stream_thinking is on)."
+                    "(Ollama `think` is active; the reasoning is displayed when show_thinking is on)."
                     if on
                     else "Extended thinking is DISABLED for this session "
                     "(Ollama `think` is off). Reasoning text in chat is not session thinking."
@@ -3809,18 +3780,12 @@ class AgentSession:
                 return self._emit_repl_command_text(f"{detail}\n\n{conclusion}")
             if sub in ("on", "enable", "enabled", "true"):
                 self._settings_set(("agent", "thinking"), True)
-                self._settings_set(("agent", "stream_thinking"), True)
-                sink_print_compat(
-                    "thinking enabled for this session (and stream_thinking enabled). Use /set save to persist."
-                )
+                sink_print_compat("thinking enabled for this session. Use /set save to persist.")
                 return SessionLineResult()
             if sub in ("off", "disable", "disabled", "false"):
                 self._settings_set(("agent", "thinking"), False)
                 self._settings_set(("agent", "thinking_level"), "")
-                self._settings_set(("agent", "stream_thinking"), False)
-                sink_print_compat(
-                    "thinking disabled for this session (and stream_thinking disabled). Use /set save to persist."
-                )
+                sink_print_compat("thinking disabled for this session. Use /set save to persist.")
                 return SessionLineResult()
             if sub == "level":
                 if len(toks) < 4:
@@ -3832,9 +3797,8 @@ class AgentSession:
                     return SessionLineResult()
                 self._settings_set(("agent", "thinking_level"), lvl)
                 self._settings_set(("agent", "thinking"), True)
-                self._settings_set(("agent", "stream_thinking"), True)
                 sink_print_compat(
-                    f"thinking level set to {lvl!r} for this session (and stream_thinking enabled). Use /set save to persist."
+                    f"thinking level set to {lvl!r} for this session. Use /set save to persist."
                 )
                 return SessionLineResult()
             sink_print_compat("Unknown /set thinking subcommand. Try: /set thinking show | on | off | level …")

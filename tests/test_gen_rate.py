@@ -77,7 +77,7 @@ def test_merge_stream_emits_gen_rate_with_ollama_eval_count(monkeypatch):
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     rates = [e["tok_per_sec"] for e in emitted if e.get("type") == "gen_rate"]
     assert all(isinstance(r, (int, float)) and r >= 0 for r in rates)

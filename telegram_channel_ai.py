@@ -199,6 +199,11 @@ def _fallback_stdio_emit(ev: dict) -> None:
     this module's globals, which would recurse back into the active emit tee.
     """
     typ = ev.get("type") or "output"
+    if typ in ("thinking", "thinking_done", "answer_commit", "answer_reset", "gen_rate") or (
+        typ == "answer" and ev.get("partial")
+    ):
+        # Live reply/reasoning stream: the finished answer is printed once after the turn.
+        return
     text = ev.get("text")
     if text is None:
         text = ""
@@ -290,7 +295,7 @@ def _execute_line_mirror_to_telegram(
         if typ == "progress":
             return
         if typ == "answer":
-            if text.strip():
+            if text.strip() and not partial:
                 segments.append(text.strip())
             return
         if typ in ("stderr", "warning", "error", "debug"):

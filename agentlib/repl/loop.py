@@ -62,5 +62,6 @@ def run_interactive_repl_loop(
             ans = res.get("answer")
             if isinstance(ans, str) and ans.strip():
                 print_turn_final_answer(ans)
+            print()  # blank line between the turn and the next prompt
 
     flush_repl_history()

@@ -147,24 +147,25 @@ def test_ollama_request_think_false_when_disabled_even_if_level_set(monkeypatch)
     assert app.ollama_request_think_value() is False
 
 
-def test_stream_thinking_prints_done_thinking_separator(monkeypatch):
+def test_show_thinking_prints_reasoning_between_markers(monkeypatch, capsys):
     from agentlib.app import default_app
+    from agentlib.sink import reset_cli_answer_display
 
     app = default_app()
     app.settings = AgentSettings.defaults()
-    app.settings.set(("agent", "stream_thinking"), True)
-    lines = iter(
-        [
-            json.dumps({"message": {"thinking": "Let's do that."}, "done": False}),
-            json.dumps({"message": {"content": "final answer"}, "done": True}),
-        ]
-    )
-    buf = io.StringIO()
-    with redirect_stdout(buf):
-        app.merge_stream_message_chunks(lines, stream_chunks=False)
-    out = buf.getvalue()
-    assert "[Thinking]" in out
-    assert "[Done thinking]" in out
+    reset_cli_answer_display()
+    lines = [
+        json.dumps({"message": {"thinking": "Let's do that."}, "done": False}),
+        json.dumps({"message": {"content": "final answer"}, "done": True}),
+    ]
+    app.merge_stream_message_chunks(iter(lines), stream_chunks=False)
+    cap = capsys.readouterr()
+    assert cap.err == "[Thinking]\nLet's do that.\n[Done thinking]\n"
+    assert cap.out == "final answer\n"
+
+    app.settings.set(("agent", "show_thinking"), False)
+    app.merge_stream_message_chunks(iter(lines), stream_chunks=False)
+    assert capsys.readouterr().err == ""
 
 
 def test_parse_action_string_null_with_tool():

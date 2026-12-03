@@ -25,7 +25,7 @@ description: Topic map for persisted and session preferences; /set help is the l
 | **`/set primary llm`** | **`ollama`** (local) or **`hosted <base_url> <model> [api_key]`** — primary chat backend. Preserves `request_options` where applicable. |
 | **`/set primary request_options`** | Per-primary sampling / generation map: **`show`**, **`clear`**, **`set`**, **`unset`**, **`merge`**, **`replace`** (JSON objects). |
 | **`/set second_opinion llm`** | Reviewer path: **`ollama [model]`** or **`hosted <base_url> <model> [api_key]`**. |
-| **`/set enable`** / **`/set disable`** | Session **features** only: **`second_opinion`**, **`stream_thinking`**, **`stream_assistant`**, **`show_draft`**, **`verbose`**. Tool ids still work here but prefer **`/set tools …`**. |
+| **`/set enable`** / **`/set disable`** | Session **features** only: **`second_opinion`**, **`streaming`**, **`show_thinking`**, **`verbose`**. Tool ids still work here but prefer **`/set tools …`**. |
 | **`/set tool_call_mode`** | **`show`**, **`native`** (default — Ollama **`tools`** API), or **`json`** (legacy JSON-in-content tool calls). |
 | **`/set agent set web_verification true\|false`** | **Web verification**, off by default. When on, each turn first asks a router model call whether the request needs the web, a tool-free first answer is sent back for reconsideration, and answers are held until a page has been fetched. More reliable grounding for current-events questions at the cost of 2–3 extra model calls per turn. When off, the model decides for itself when to search. |
 | **`/set agent set max_ask_user <n>`** | Most questions the model may ask you per request with the **`ask_user`** tool. **`0`** (default) means no limit. To stop questions entirely, disable the tool: **`/set tools ask_user disable`**. |
@@ -34,7 +34,7 @@ description: Topic map for persisted and session preferences; /set help is the l
 | **`/set system_prompt`** | **`show`**, **`reset`**, **`pin`** (snapshot effective prompt), **`file`**, **`save`**, or inline text. |
 | **`/set prompt_template`** | **`list`**, **`show`**, **`use`**, **`default`**, **`set`**, **`delete`** — JSON templates under `prompt_templates_dir`. An **`overlay`** template (the default kind) is added after the built-in prompt; a **`full`** template replaces it. In your own prompt text, **`{{default_prompt}}`** expands to the built-in prompt for the active tool-call mode. |
 | **`/set context`** | Context-window manager: **`show`**, **`on`/`off`**, **`tokens`**, **`trigger`**, **`target`**, **`keep_tail`**. Also see **`agent.disable_context_manager`** in prefs ([Configuration & environment](environment.md)). |
-| **`/set thinking`** | Ollama **`think`** field: **`show`**, **`on`/`off`**, **`level low|medium|high`** (also toggles **`stream_thinking`** as documented in `/set thinking` help). |
+| **`/set thinking`** | Ollama **`think`** field: **`show`**, **`on`/`off`**, **`level low|medium|high`**. Whether the reasoning is displayed is the separate **`show_thinking`** option. |
 | **`/set verbose`** | **`0`–`3`** or **`on`/`off`** — logging / banner verbosity. |
 | **`/set extensions`** | Extension-specific prefs under `extensions.<id>` — see [Extension settings](extension-settings.md). |
 | **`/set ollama`**, **`/set openai`**, **`/set agent`** | **Group** prefs: **`show`**, **`keys`**, **`set <name> <value>`**, **`unset <name>`** (lowercase keys; values parsed as numbers, booleans, JSON, or text). |
@@ -45,7 +45,8 @@ description: Topic map for persisted and session preferences; /set help is the l
 
 - After changing groups (`ollama`, `openai`, `agent`), tools, templates, or context — run **`/set save`** if you want the JSON file updated.
 - **`/set tools describe <id>`** prints tool contract text when the registry has it (core + plugins).
-- **`show_draft`** (off by default): when enabled, streaming answers show a **Draft** label before the final committed reply in CLI/TUI.
+- **`streaming`** (on by default): reply text appears while the model writes it. Disable it to see only the finished answer.
+- **`show_thinking`** (on by default): the model's reasoning is displayed when it sends any. **`/set thinking on|off`** decides whether the model is asked to think; this option only decides whether you see it.
 - Unknown **`/set …`** lines end with “Try **`/help`**” from the dispatcher.
 
 ---

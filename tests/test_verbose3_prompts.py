@@ -80,7 +80,7 @@ def test_verbose_3_emits_full_prompts(monkeypatch):
         merge_stream_message_chunks=lambda lines_iter, stream_chunks=False: streaming.merge_stream_message_chunks(
             lines_iter,
             stream_chunks=stream_chunks,
-            agent_stream_thinking_enabled=lambda: False,
+            show_thinking_enabled=lambda: False,
         ),
         ollama_usage_from_chat_response=streaming.ollama_usage_from_chat_response,
         message_to_agent_json_text=msg_to_json,

@@ -610,6 +610,7 @@ class AgentTuiApp(App[None]):
         self._chat_stream_open: Dict[int, bool] = {}
         # RichLog.lines index where the in-progress assistant block starts (one write() may add many lines).
         self._chat_stream_line_start: Dict[int, int] = {}
+        self._chat_block_end: Dict[int, int] = {}
         # Monotonic per-lane turn id; stale workers must not finalize or reset a newer turn's stream.
         self._lane_turn_seq: Dict[int, int] = {}
         self._lane_gen_tok_s: Dict[int, float] = {}
@@ -1005,16 +1006,9 @@ class AgentTuiApp(App[None]):
         container.mount(lane)
         return chat
 
-    @staticmethod
-    def _thinking_display_text(buf: str) -> str:
-        s = buf
-        for marker in ("[Thinking]", "[Done thinking]"):
-            s = s.replace(marker, "")
-        return s.strip()
-
     def _sync_thinking_log(self, lane: int) -> None:
         log = self._thinking_logs[lane]
-        text = self._thinking_display_text(self._thinking_buf.get(lane, ""))
+        text = self._thinking_buf.get(lane, "").strip()
         log.clear()
         if text:
             log.write(Text.from_markup(f"[dim]{escape(text)}[/dim]"))
@@ -1564,10 +1558,11 @@ class AgentTuiApp(App[None]):
         self._chat_live_buf[dst] = self._chat_live_buf.get(src, "")
         self._chat_stream_open[dst] = self._chat_stream_open.get(src, False)
         self._lane_turn_seq[dst] = self._lane_turn_seq.get(src, 0)
-        if src in self._chat_stream_line_start:
-            self._chat_stream_line_start[dst] = self._chat_stream_line_start[src]
-        else:
-            self._chat_stream_line_start.pop(dst, None)
+        for marks in (self._chat_stream_line_start, self._chat_block_end):
+            if src in marks:
+                marks[dst] = marks[src]
+            else:
+                marks.pop(dst, None)
 
     def _kill_lane_at(self, k: int) -> None:
         """Remove lane index ``k``; compact indices by swapping last lane into ``k`` when needed."""
@@ -1585,10 +1580,11 @@ class AgentTuiApp(App[None]):
             self._chat_live_buf[k] = self._chat_live_buf[last]
             self._chat_stream_open[k] = self._chat_stream_open.get(last, False)
             self._lane_turn_seq[k] = self._lane_turn_seq.get(last, 0)
-            if last in self._chat_stream_line_start:
-                self._chat_stream_line_start[k] = self._chat_stream_line_start[last]
-            else:
-                self._chat_stream_line_start.pop(k, None)
+            for marks in (self._chat_stream_line_start, self._chat_block_end):
+                if last in marks:
+                    marks[k] = marks[last]
+                else:
+                    marks.pop(k, None)
             self._thinking_buf[k] = self._thinking_buf[last]
             self._thinking_follow[k] = self._thinking_follow[last]
 
@@ -1599,8 +1595,9 @@ class AgentTuiApp(App[None]):
         self._chat_stream_open.pop(k, None)
         self._lane_turn_seq.pop(last, None)
         self._lane_turn_seq.pop(k, None)
-        self._chat_stream_line_start.pop(last, None)
-        self._chat_stream_line_start.pop(k, None)
+        for marks in (self._chat_stream_line_start, self._chat_block_end):
+            marks.pop(last, None)
+            marks.pop(k, None)
         del self._thinking_buf[last]
         del self._thinking_follow[last]
 
@@ -1722,28 +1719,65 @@ class AgentTuiApp(App[None]):
     def _turn_seq_is_current(self, lane: int, turn_seq: int) -> bool:
         return self._turn_seq_current(lane) == int(turn_seq)
 
+    # --- Reply blocks -------------------------------------------------------------------
+    # Each model generation that produces visible text is one "Assistant" block in the chat
+    # log. While it streams, the block is rewritten in place. Once committed it is left alone:
+    # tool lines and later replies are written after it, never into it.
+    #
+    #   _chat_stream_open        the block is still being streamed
+    #   _chat_live_buf           text of the current block, or of the last committed one
+    #   _chat_stream_line_start  first log line of that block
+    #   _chat_block_end          log length just after that block was committed
+
+    def _chat_last_line_blank(self, lane: int) -> bool:
+        lines = self._chat_logs[lane].lines
+        return not lines or not lines[-1].text.strip()
+
+    def _chat_write_live_block(self, lane: int, text: str) -> None:
+        """Show ``text`` as the reply being streamed (replacing what was streamed so far)."""
+        chat = self._chat_logs[lane]
+        if self._chat_stream_open.get(lane):
+            self._chat_truncate_live_block(lane)
+        else:
+            if not self._chat_last_line_blank(lane):
+                chat.write(Text(""))
+            self._chat_stream_line_start[lane] = len(chat.lines)
+            self._chat_block_end.pop(lane, None)
+            self._chat_stream_open[lane] = True
+        self._chat_live_buf[lane] = text
+        chat.write(
+            Text.from_markup(f"[bold cyan]Assistant[/bold cyan]\n{escape(text)}"),
+            scroll_end=True,
+        )
+        chat.refresh()
+
     def _commit_chat_live_answer(self, lane: int) -> None:
-        """Keep the visible streamed reply in the log; end live-edit mode for a new generation."""
+        """The streamed reply is complete: leave it in the log and stop rewriting it."""
         if not self._chat_stream_open.get(lane):
             return
         chat = self._chat_logs[lane]
-        if self._chat_live_buf.get(lane, "").strip():
-            chat.write(Text("\n"), scroll_end=True)
-        self._reset_chat_live_answer(lane)
+        if not self._chat_live_buf.get(lane, "").strip():
+            self._discard_chat_live_answer(lane)
+            return
+        chat.write(Text(""), scroll_end=True)
+        self._chat_stream_open[lane] = False
+        self._chat_block_end[lane] = len(chat.lines)
 
     def _discard_chat_live_answer(self, lane: int) -> None:
-        """Drop the in-progress assistant block from the log and clear stream tracking."""
+        """Drop the in-progress reply from the log (the model started over)."""
         if self._chat_stream_open.get(lane):
             self._chat_truncate_live_block(lane)
         self._reset_chat_live_answer(lane)
 
     def _reset_chat_live_answer(self, lane: int) -> None:
+        """Forget the current block (its text stays in the log)."""
         self._chat_live_buf[lane] = ""
         self._chat_stream_open[lane] = False
         self._chat_stream_line_start.pop(lane, None)
+        self._chat_block_end.pop(lane, None)
 
     def _chat_truncate_live_block(self, lane: int) -> None:
-        """Remove all RichLog lines belonging to the current in-progress assistant reply."""
+        """Remove the log lines of the current block."""
         chat = self._chat_logs[lane]
         start = self._chat_stream_line_start.get(lane)
         if start is None or start >= len(chat.lines):
@@ -1752,100 +1786,28 @@ class AgentTuiApp(App[None]):
         chat._line_cache.clear()
         chat.refresh()
 
-    def _show_draft_enabled(self, lane: int) -> bool:
-        if 0 <= lane < len(self._sessions):
-            return self._sessions[lane].settings.get_bool(("agent", "show_draft"), False)
-        return False
-
-    def _chat_rewrite_live_draft(self, lane: int) -> None:
-        buf = self._chat_live_buf.get(lane, "")
-        chat = self._chat_logs[lane]
-        if self._chat_stream_open.get(lane):
-            self._chat_truncate_live_block(lane)
-        else:
-            self._chat_stream_line_start[lane] = len(chat.lines)
-        self._chat_stream_open[lane] = True
-        if self._show_draft_enabled(lane):
-            body = Text.from_markup(f"[bold dim]Draft[/bold dim]\n{escape(buf)}")
-        else:
-            body = Text.from_markup(f"[bold cyan]Assistant[/bold cyan]\n{escape(buf)}")
-        chat.write(body, scroll_end=True)
-        chat.refresh()
-
-    def _streamed_answer_matches_final(self, lane: int, body: str) -> bool:
-        if not self._chat_stream_open.get(lane):
-            return False
-        live = self._chat_live_buf.get(lane, "").strip()
-        return bool(live) and live == body
-
     def _write_final_answer_block(self, lane: int, text: str) -> None:
+        """Show the answer for the turn, without repeating a reply that already shows it."""
         body = (text or "").strip()
-        live = self._chat_live_buf.get(lane, "").strip()
-        if live:
-            from agentlib.tools.python_validate import (
-                answer_looks_like_garbled_tool_output,
-                prefer_display_answer,
-            )
-
-            merged = prefer_display_answer(body, live) if body else live
-            if answer_looks_like_garbled_tool_output(merged) and not answer_looks_like_garbled_tool_output(live):
-                merged = live
-            elif (
-                body
-                and len(live) > len(body) + 40
-                and live.count("\n") >= body.count("\n")
-                and not answer_looks_like_garbled_tool_output(live)
-            ):
-                merged = live
-            body = merged.strip()
         if not body:
             return
-        if not self._show_draft_enabled(lane) and self._streamed_answer_matches_final(lane, body):
-            self._chat_close_live_answer(lane)
-            return
-        self._chat_close_live_answer(lane)
+        self._commit_chat_live_answer(lane)
         chat = self._chat_logs[lane]
+        shown = self._chat_live_buf.get(lane, "").strip()
+        start = self._chat_stream_line_start.get(lane)
+        if shown == body:
+            self._reset_chat_live_answer(lane)
+            return
+        if start is not None and self._chat_block_end.get(lane) == len(chat.lines):
+            # The streamed reply is still the newest thing in the log and the answer differs
+            # from it: the answer takes its place.
+            self._chat_truncate_live_block(lane)
+        elif not self._chat_last_line_blank(lane):
+            chat.write(Text(""))
         chat.write(
-            Text.from_markup(f"[bold green]Final[/bold green]\n{escape(body)}\n"),
+            Text.from_markup(f"[bold cyan]Assistant[/bold cyan]\n{escape(body)}\n"),
             scroll_end=True,
         )
-
-    def _chat_set_live_answer_snapshot(self, lane: int, text: str) -> None:
-        prev = self._chat_live_buf.get(lane, "")
-        if text == prev:
-            return
-        self._hide_thinking_panel(lane)
-        if self._chat_stream_open.get(lane) and prev and not text.startswith(prev):
-            from agentlib.llm.streaming import merge_visible_answer_text
-
-            merged = merge_visible_answer_text(prev, text)
-            if merged.startswith(prev) or merged == prev:
-                text = merged
-            else:
-                self._commit_chat_live_answer(lane)
-        self._chat_live_buf[lane] = text
-        self._chat_rewrite_live_draft(lane)
-
-    def _chat_append_answer_delta(self, lane: int, delta: str) -> None:
-        if not delta:
-            return
-        self._hide_thinking_panel(lane)
-        from agentlib.llm.streaming import merge_visible_answer_text
-
-        buf = self._chat_live_buf.get(lane, "")
-        merged = merge_visible_answer_text(buf, delta)
-        if merged == buf:
-            return
-        self._chat_live_buf[lane] = merged
-        self._chat_rewrite_live_draft(lane)
-
-    def _chat_close_live_answer(self, lane: int) -> None:
-        """End a streamed reply without re-printing it (already shown via partial updates)."""
-        if not self._chat_stream_open.get(lane):
-            return
-        chat = self._chat_logs[lane]
-        if self._chat_live_buf.get(lane, "").strip():
-            chat.write(Text("\n"), scroll_end=True)
         self._reset_chat_live_answer(lane)
 
     def _reset_lane_gen_rate_tracker(self, lane: int) -> None:
@@ -1880,9 +1842,6 @@ class AgentTuiApp(App[None]):
         if not delta_text or lane not in self._busy_lanes:
             return
         if lane in self._lane_stream_gen_rate:
-            return
-        buf = self._chat_live_buf.get(lane, "")
-        if buf.endswith(delta_text):
             return
         tr = self._lane_rate_tracker.get(lane)
         if tr is None:
@@ -1940,13 +1899,13 @@ class AgentTuiApp(App[None]):
         header.icon = self._header_status_icon(ln, measuring=measuring)
 
     def _prepare_turn_ui(self, lane: int, line: str) -> int:
-        if self._chat_stream_open.get(lane):
-            self._commit_chat_live_answer(lane)
-        else:
-            self._reset_chat_live_answer(lane)
+        self._commit_chat_live_answer(lane)
+        self._reset_chat_live_answer(lane)
         seq = self._turn_seq_current(lane) + 1
         self._lane_turn_seq[lane] = seq
         chat = self._chat_logs[lane]
+        if not self._chat_last_line_blank(lane):
+            chat.write(Text(""))
         chat.write(Text.from_markup(f"[bold green]You[/bold green]\n{escape(line)}\n"))
         self._reset_lane_gen_rate_tracker(lane)
         self._lane_stream_gen_rate.discard(lane)
@@ -2014,10 +1973,22 @@ class AgentTuiApp(App[None]):
         end = ev.get("end", "\n")
         partial = bool(ev.get("partial"))
 
-        if not text and end == "\n" and not partial:
+        chat = self._chat_logs[lane]
+
+        if t == "answer_commit":
+            self._commit_chat_live_answer(lane)
             return
 
-        chat = self._chat_logs[lane]
+        if t == "answer_reset":
+            self._discard_chat_live_answer(lane)
+            return
+
+        if t == "thinking_done":
+            self._thinking_follow[lane] = False
+            return
+
+        if not text and end == "\n" and not partial:
+            return
 
         if t == "gen_rate":
             rate = ev.get("tok_per_sec")
@@ -2026,22 +1997,12 @@ class AgentTuiApp(App[None]):
             return
 
         if t == "thinking":
-            if "[Thinking]" in text:
+            if not self._thinking_follow.get(lane):
                 self._thinking_follow[lane] = True
                 self._thinking_buf[lane] = ""
-                self._show_thinking_panel(lane)
-                self._thinking_logs[lane].clear()
             self._thinking_buf[lane] += text
-            rate_delta = text
-            for marker in ("[Thinking]", "[Done thinking]"):
-                rate_delta = rate_delta.replace(marker, "")
-            if rate_delta:
-                self._track_gen_rate_delta(lane, rate_delta)
-            if "[Done thinking]" in text:
-                self._thinking_follow[lane] = False
-                self._sync_thinking_log(lane)
-                return
-            if self._thinking_display_text(self._thinking_buf[lane]):
+            self._track_gen_rate_delta(lane, text)
+            if self._thinking_buf[lane].strip():
                 self._show_thinking_panel(lane)
                 self._sync_thinking_log(lane)
             return
@@ -2051,39 +2012,21 @@ class AgentTuiApp(App[None]):
             chat.write(Text.from_markup(f"[{style}]{escape(text)}[/{style}]"))
             return
 
-        if t == "final_answer":
+        if t == "final_answer" or (t == "answer" and not partial):
             self._hide_thinking_panel(lane)
             self._write_final_answer_block(lane, text)
-            return
-
-        if t == "answer_reset":
-            self._hide_thinking_panel(lane)
-            self._commit_chat_live_answer(lane)
-            return
-
-        if t == "answer_commit":
-            self._hide_thinking_panel(lane)
-            self._commit_chat_live_answer(lane)
             return
 
         if t == "answer":
+            # The whole reply so far, not a delta.
             self._hide_thinking_panel(lane)
-            if partial:
-                if ev.get("full_snapshot"):
-                    prev = self._chat_live_buf.get(lane, "")
-                    if text.startswith(prev):
-                        self._track_gen_rate_delta(lane, text[len(prev) :])
-                    elif text != prev:
-                        # JSON re-parse / merge replaced the buffer; don't count the whole snapshot once.
-                        tr = self._lane_rate_tracker.get(lane)
-                        if tr is not None:
-                            tr.clear_period()
-                    self._chat_set_live_answer_snapshot(lane, text)
-                else:
-                    self._track_gen_rate_delta(lane, text)
-                    self._chat_append_answer_delta(lane, text)
+            text = text.rstrip()
+            prev = self._chat_live_buf.get(lane, "") if self._chat_stream_open.get(lane) else ""
+            if text == prev:
                 return
-            self._write_final_answer_block(lane, text)
+            if text.startswith(prev):
+                self._track_gen_rate_delta(lane, text[len(prev) :])
+            self._chat_write_live_block(lane, text)
             return
 
         if t == "output":

@@ -118,7 +118,7 @@ def test_merge_stream_message_chunks_accumulates_content():
     ]
     msg, usage, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == "hello"
     assert usage is None
@@ -140,7 +140,7 @@ def test_merge_stream_message_chunks_collects_usage_from_final_chunk():
     ]
     msg, usage, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == "ab"
     assert streamed is False
@@ -158,7 +158,7 @@ def test_merge_stream_message_chunks_verbose_streams_content(capsys):
     msg, usage, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_chunks=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert capsys.readouterr().out == "hello"
     assert streamed is True
@@ -176,7 +176,7 @@ def test_merge_stream_message_chunks_warns_if_stream_lacks_done_true(monkeypatch
     lines = [json.dumps({"message": {"content": "partial"}, "done": False})]
     msg, usage, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == "partial"
     assert any("done:true" in t for t in emitted)
@@ -195,7 +195,7 @@ def test_merge_stream_message_chunks_warns_on_invalid_json_line(monkeypatch):
     lines = ["not-json", good, final]
     msg, usage, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == "xy"
     assert any("invalid JSON" in t for t in emitted)

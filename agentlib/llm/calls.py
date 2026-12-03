@@ -370,7 +370,7 @@ def call_hosted_agent_chat(
                 sse_iter,
                 stream_chunks=stream_chunks,
                 stream_user_visible=False,
-                agent_stream_thinking_enabled=lambda: False,
+                show_thinking_enabled=lambda: False,
             )
 
     try:

@@ -1,4 +1,17 @@
-"""Central output routing: optional typed emit callback (streaming) or stdout/stderr."""
+"""Central output routing: optional typed emit callback (streaming) or stdout/stderr.
+
+Reply text reaches the display through four event types:
+
+- ``answer`` with ``partial``: the reply being generated, as the whole text so far (never a
+  delta). Each model generation is one block.
+- ``answer_commit``: the current block is complete and stays on screen. Anything shown next
+  (a tool line, the next reply) comes after it.
+- ``answer_reset``: the current block was a false start and is superseded.
+- ``final_answer``: the answer for the turn. It is not shown again when it matches the block
+  already on screen.
+
+Model reasoning arrives as ``thinking`` text chunks followed by one ``thinking_done``.
+"""
 
 from __future__ import annotations
 
@@ -9,40 +22,42 @@ from typing import Callable, Iterator, List, Optional
 
 EmitCallable = Callable[[dict], None]
 
-DRAFT_LABEL = "Draft:"
-FINAL_LABEL = "Final:"
-
 _emit_cv: ContextVar[Optional[EmitCallable]] = ContextVar("_agent_emit_sink", default=None)
-_cli_answer_stream_buf: ContextVar[str] = ContextVar("_cli_answer_stream_buf", default="")
-_cli_draft_header_printed: ContextVar[bool] = ContextVar("_cli_draft_header_printed", default=False)
-_show_draft_cv: ContextVar[bool] = ContextVar("_sink_show_draft", default=False)
+# Plain-terminal state: the reply block being printed, the last finished block, and whether a
+# "[Thinking]" section is open.
+_cli_block: ContextVar[str] = ContextVar("_cli_block", default="")
+_cli_last_block: ContextVar[str] = ContextVar("_cli_last_block", default="")
+_cli_thinking_open: ContextVar[bool] = ContextVar("_cli_thinking_open", default=False)
 
-
-def set_sink_show_draft(enabled: bool) -> None:
-    """Configure whether partial answer streaming uses the Draft: label (CLI)."""
-    _show_draft_cv.set(bool(enabled))
-
-
-def sink_show_draft_enabled() -> bool:
-    return bool(_show_draft_cv.get())
-
-
-def suppress_final_after_streamed_answer(body: str) -> bool:
-    """True when live-streamed CLI text already matches the final answer and Draft was off."""
-    if sink_show_draft_enabled():
-        return False
-    streamed = (_cli_answer_stream_buf.get() or "").strip()
-    return bool(streamed) and streamed == (body or "").strip()
+_TEXTLESS_EVENTS = ("answer_reset", "answer_commit", "thinking_done")
+_STDERR_EVENTS = ("progress", "stderr", "warning", "debug", "error", "thinking")
 
 
 def reset_cli_answer_display() -> None:
-    """Clear CLI draft accumulation (call at start of each agent turn)."""
-    _cli_answer_stream_buf.set("")
-    _cli_draft_header_printed.set(False)
+    """Forget terminal reply state (call at the start of each agent turn)."""
+    _cli_block.set("")
+    _cli_last_block.set("")
+    _cli_thinking_open.set(False)
 
 
 def cli_answer_display_nonempty() -> bool:
-    return bool((_cli_answer_stream_buf.get() or "").strip())
+    return bool((_cli_block.get() or _cli_last_block.get() or "").strip())
+
+
+def _cli_finish_block(*, keep: bool) -> None:
+    """End the reply block being printed; ``keep`` records it as the last block shown."""
+    buf = _cli_block.get()
+    if buf and not buf.endswith("\n"):
+        print(file=sys.stdout, flush=True)
+    if buf.strip() or not keep:
+        _cli_last_block.set(buf if keep else "")
+    _cli_block.set("")
+
+
+def _cli_finish_thinking() -> None:
+    if _cli_thinking_open.get():
+        print("\n[Done thinking]", file=sys.stderr, flush=True)
+        _cli_thinking_open.set(False)
 
 
 def emit_sink_active() -> bool:
@@ -94,7 +109,7 @@ def sink_print_compat(*args, sep: str = " ", end: str = "\n", flush: bool = True
 
 
 def print_turn_final_answer(text: str) -> None:
-    """Print the authoritative end-of-turn answer (CLI stdout or TUI ``final_answer`` emit)."""
+    """Show the answer for the turn, unless the reply already on screen is that answer."""
     body = (text or "").strip()
     if not body:
         return
@@ -102,15 +117,15 @@ def print_turn_final_answer(text: str) -> None:
     if fn is not None:
         fn({"type": "final_answer", "text": body})
         return
-    if suppress_final_after_streamed_answer(body):
-        return
-    if _cli_draft_header_printed.get():
-        print(file=sys.stdout)
-    print(f"{FINAL_LABEL}\n{body}\n", end="", flush=True)
+    _cli_finish_thinking()
+    shown = (_cli_block.get() or _cli_last_block.get()).strip()
+    _cli_finish_block(keep=False)
+    if body != shown:
+        print(body, file=sys.stdout, flush=True)
 
 
 def sink_emit(ev: dict) -> None:
-    """Deliver one structured event to the active emit sink, or print as legacy fallback."""
+    """Deliver one structured event to the active emit sink, or print it on a plain terminal."""
     fn = _emit_cv.get()
     typ = ev.get("type") or "output"
     text = ev.get("text")
@@ -121,11 +136,12 @@ def sink_emit(ev: dict) -> None:
     end = ev.get("end", "\n")
     flush = bool(ev.get("flush", True))
 
+    if typ == "final_answer":
+        print_turn_final_answer(text)
+        return
+
     if fn is not None:
-        if typ == "final_answer":
-            fn({"type": "final_answer", "text": text.strip()})
-            return
-        if typ in ("answer_reset", "answer_commit"):
+        if typ in _TEXTLESS_EVENTS:
             fn({"type": typ})
             return
         payload = {"type": typ, "text": text}
@@ -133,72 +149,45 @@ def sink_emit(ev: dict) -> None:
             payload["end"] = end
         if ev.get("partial"):
             payload["partial"] = True
-        if ev.get("full_snapshot"):
-            payload["full_snapshot"] = True
         fn(payload)
         return
 
-    fil = (
-        sys.stderr
-        if typ in ("progress", "stderr", "warning", "debug", "error")
-        else sys.stdout
-    )
-
-    if typ == "final_answer":
-        print_turn_final_answer(text)
-        return
-
-    if typ == "answer_reset":
-        _cli_answer_stream_buf.set("")
-        _cli_draft_header_printed.set(False)
-        return
+    if typ == "gen_rate":
+        return  # tokens per second: a status readout for UIs, nothing to print
     if typ == "answer_commit":
-        if _cli_answer_stream_buf.get().strip():
-            print(file=fil, flush=flush)
-        _cli_answer_stream_buf.set("")
-        _cli_draft_header_printed.set(False)
+        _cli_finish_block(keep=True)
+        return
+    if typ == "answer_reset":
+        _cli_finish_block(keep=False)
+        return
+    if typ == "thinking_done":
+        _cli_finish_thinking()
+        return
+
+    if typ == "thinking":
+        if not _cli_thinking_open.get():
+            print("[Thinking]", file=sys.stderr, flush=flush)
+            _cli_thinking_open.set(True)
+        print(text, end="", file=sys.stderr, flush=flush)
         return
 
     if typ == "answer" and ev.get("partial"):
-        buf = _cli_answer_stream_buf.get()
-        show_draft = sink_show_draft_enabled()
-
-        def _ensure_draft_header() -> None:
-            if not show_draft or _cli_draft_header_printed.get():
-                return
-            print(f"{DRAFT_LABEL}\n", end="", file=fil, flush=flush)
-            _cli_draft_header_printed.set(True)
-
-        if ev.get("full_snapshot"):
-            if text == buf:
-                return
-            if not text.startswith(buf):
-                if _cli_draft_header_printed.get() and buf:
-                    print(file=fil, flush=flush)
-                _ensure_draft_header()
-                print(text, end=end, file=fil, flush=flush)
-            else:
-                delta = text[len(buf) :]
-                if not delta:
-                    return
-                _ensure_draft_header()
-                print(delta, end=end, file=fil, flush=flush)
-            _cli_answer_stream_buf.set(text)
+        _cli_finish_thinking()
+        # Trailing blank space is held back until text follows it, so a reply that ends in
+        # newlines does not leave a gap before whatever is shown next.
+        text = text.rstrip()
+        buf = _cli_block.get()
+        if text == buf:
             return
-
-        from agentlib.llm.streaming import merge_visible_answer_text
-
-        merged = merge_visible_answer_text(buf, text)
-        if merged == buf:
-            return
-        delta = merged[len(buf) :]
-        _cli_answer_stream_buf.set(merged)
-        if not delta:
-            return
-        _ensure_draft_header()
-        print(delta, end=end, file=fil, flush=flush)
+        if not text.startswith(buf):
+            # The reply changed under us; a terminal cannot take text back, so start a new line.
+            _cli_finish_block(keep=False)
+            buf = ""
+        print(text[len(buf) :], end="", file=sys.stdout, flush=flush)
+        _cli_block.set(text)
         return
 
+    fil = sys.stderr if typ in _STDERR_EVENTS else sys.stdout
     print(text, end=end, file=fil, flush=flush)
 
 
@@ -206,10 +195,10 @@ def sink_delegate_capture_append(ev: dict, buf: list[str]) -> None:
     """
     Append sink event text so delegated ``execute_line`` can return it in ``output`` (e.g. ``agent_send`` wait=true).
 
-    Skips ``thinking`` / ``answer`` / ``final_answer`` / ``answer_reset`` / ``answer_commit`` (assistant turns expose ``answer`` on the result dict).
+    Skips reply and reasoning events (assistant turns expose ``answer`` on the result dict).
     """
     t = ev.get("type") or "output"
-    if t in ("thinking", "answer", "final_answer", "answer_reset", "answer_commit"):
+    if t in ("thinking", "thinking_done", "answer", "final_answer", "answer_reset", "answer_commit"):
         return
     text = ev.get("text")
     if text is None:

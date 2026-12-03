@@ -255,11 +255,14 @@ def fallback_extract_answer_field(raw: str) -> Optional[str]:
                 buf.append("\f")
             elif c == "b":
                 buf.append("\b")
-            elif c == "u" and i + 4 < len(text):
+            elif c == "u":
                 hex_part = text[i + 1 : i + 5]
                 if len(hex_part) == 4 and all(ch in "0123456789abcdefABCDEF" for ch in hex_part):
                     buf.append(chr(int(hex_part, 16)))
                     i += 4
+                elif len(hex_part) < 4 and allow_unterminated:
+                    # The escape is still arriving: stop before it, so streamed text only grows.
+                    break
                 else:
                     buf.append("\\")
                     buf.append(c)
@@ -313,11 +316,14 @@ def _read_json_quoted_string_body(
                 buf.append("\f")
             elif c == "b":
                 buf.append("\b")
-            elif c == "u" and i + 4 < len(text):
+            elif c == "u":
                 hex_part = text[i + 1 : i + 5]
                 if len(hex_part) == 4 and all(ch in "0123456789abcdefABCDEF" for ch in hex_part):
                     buf.append(chr(int(hex_part, 16)))
                     i += 4
+                elif len(hex_part) < 4 and allow_unterminated:
+                    # The escape is still arriving: stop before it, so streamed text only grows.
+                    break
                 else:
                     buf.append("\\")
                     buf.append(c)

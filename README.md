@@ -285,16 +285,23 @@ Optional **trigger auto-match** on normal REPL turns: `/set agent set skill_auto
 
 ## Ollama “thinking” (optional)
 
-For models that support it, the agent can send a **`think`** field and optionally **stream** thinking to the terminal:
+For models that support it, the agent can send a **`think`** field. The reasoning is shown while it arrives (on stderr in the terminal, in the thinking panel in the TUI):
 
 - `/settings thinking on|off` and `level low|medium|high`
-- `/settings enable stream_thinking` (or disable)
+- `/settings disable show_thinking` hides the reasoning (the model still thinks); `enable` shows it again
 
 Some model families (e.g. `gpt-oss:*`) expect a **level**; if you enable thinking without a level, the agent may default the level to `"medium"`.
 
-### Streaming answers (`show_draft`)
+### How replies are displayed
 
-By default, live assistant text streams without a **Draft** label. Enable **`/set enable show_draft`** (then **`/set save`** to persist) to prefix in-progress answers with **Draft** in the CLI/TUI before the final block.
+Reply text appears while the model writes it. When the model says something, calls a tool, and then says more, each piece is its own block, in order, with the tool line between them. The answer is not printed a second time at the end.
+
+Two display options, both on by default (`/set save` to persist a change):
+
+- **`/set disable streaming`**: show only the finished answer, not the text as it is generated.
+- **`/set disable show_thinking`**: hide the model's reasoning.
+
+`--verbose 1` shows each tool call with its parameters instead of the short progress line.
 
 ## Safety and robustness
 

@@ -124,20 +124,6 @@ def build_agent_json_deps(app) -> object:
     )
 
 
-def normalize_cli_stdout_for_tests(stdout: str) -> str:
-    """Strip Draft/Final labels so tests can assert on answer body only."""
-    s = (stdout or "").strip()
-    if not s:
-        return s
-    from agentlib.sink import DRAFT_LABEL, FINAL_LABEL
-
-    if FINAL_LABEL in s:
-        return s.split(FINAL_LABEL, 1)[-1].strip()
-    if s.startswith(DRAFT_LABEL):
-        return s.split(DRAFT_LABEL, 1)[-1].strip()
-    return s
-
-
 def run_main(
     monkeypatch: pytest.MonkeyPatch,
     argv: List[str],
@@ -164,8 +150,7 @@ def run_main(
     ``agent.web_verification`` is off by default in the product; here it is switched on when a
     test supplies ``route_web`` / ``route_after_answer`` (or passes ``web_verification=True``).
 
-    By default only the answer body is returned (Draft/Final labels and anything printed
-    before ``Final:`` are stripped). Pass ``raw_stdout=True`` to assert on tool/log lines.
+    Returns stdout stripped of surrounding whitespace; ``raw_stdout=True`` returns it untouched.
     """
     call_i = {"i": 0}
 
@@ -267,7 +252,7 @@ def run_main(
         app_main(argv, app=app)
     if raw_stdout:
         return buf.getvalue()
-    return normalize_cli_stdout_for_tests(buf.getvalue())
+    return buf.getvalue().strip()
 
 
 def j(**kwargs: Any) -> str:

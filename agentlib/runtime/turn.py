@@ -241,9 +241,10 @@ def run_agent_conversation_turn(
     agent_system_message: Optional[str] = None,
 ) -> Tuple[bool, Optional[str]]:
     from agentlib.llm import streaming as llm_streaming
-    from agentlib.sink import set_sink_show_draft
+    from agentlib.sink import emit_sink_active, reset_cli_answer_display
 
-    set_sink_show_draft(bool(deps.show_draft_enabled()))
+    if not emit_sink_active():
+        reset_cli_answer_display()
     llm_streaming.reset_assistant_answer_streamed()
     et = deps.coerce_enabled_tools(enabled_tools)
     if deps.ask_user is None and "ask_user" in et:

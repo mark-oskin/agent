@@ -60,7 +60,7 @@ When **`/set lock`** is active, mutating `/set` lines are rejected by the sessio
 ## Distinctions the model should respect
 
 - **`thinking`** (Ollama `think` field) is **not** the same as casual reasoning prose in an answer.
-- **`stream_thinking`** controls whether **[Thinking]** blocks appear in the UI when thinking is on.
+- **`show_thinking`** (on by default) controls whether the reasoning is displayed when thinking is on.
 - Use **`/set thinking show`** for status; do not use **`search_web`** to discover local Ollama models (use **`/show models`**).
 
 ---

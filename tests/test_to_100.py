@@ -485,12 +485,12 @@ def test_interactive_settings_ollama_show_renders(tmp_path, monkeypatch):
     assert '"host"' in out and '"model"' in out
 
 
-def test_interactive_settings_thinking_and_stream_thinking(tmp_path, monkeypatch):
+def test_interactive_settings_thinking_and_show_thinking(tmp_path, monkeypatch):
     lines = [
         "/set thinking show",
         "/set thinking level high",
         "/set thinking show",
-        "/set disable stream_thinking",
+        "/set disable show_thinking",
         "/set thinking off",
         "/set thinking show",
         "/quit",
@@ -502,7 +502,9 @@ def test_interactive_settings_thinking_and_stream_thinking(tmp_path, monkeypatch
     out = buf.getvalue()
     assert "thinking:" in out
     assert session.settings.get_str(("agent", "thinking_level"), "") in ("high", "")
-    assert isinstance(session.settings.get_bool(("agent", "stream_thinking"), False), bool)
+    # Asking the model to think and showing its reasoning are separate switches.
+    assert session.settings.get_bool(("agent", "show_thinking"), True) is False
+    assert session.settings.get_bool(("agent", "thinking"), True) is False
 
 
 def test_interactive_tools_toolset_enable_legacy_and_new_syntax(monkeypatch):

@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 
 from agentlib.llm import streaming as llm_streaming
-from agentlib.llm.streaming import merge_stream_content, merge_visible_answer_text
+from agentlib.llm.streaming import merge_stream_content
 
 
 def test_merge_stream_content_replaces_fresh_json_object():
@@ -23,7 +23,7 @@ def test_merge_stream_content_keeps_cumulative_prefix():
 
 
 def test_stream_restart_does_not_bleed_glued_json_into_draft(monkeypatch):
-    """Second JSON object glued onto the first must not appear inside Draft answer text."""
+    """Second JSON object glued onto the first must not appear inside the streamed answer text."""
     emitted: list[dict] = []
 
     def cap(ev: dict) -> None:
@@ -43,7 +43,7 @@ def test_stream_restart_does_not_bleed_glued_json_into_draft(monkeypatch):
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     answer_text = ""
     for e in emitted:
@@ -57,7 +57,7 @@ def test_stream_restart_does_not_bleed_glued_json_into_draft(monkeypatch):
 
 
 def test_stream_answer_rewrite_resets_draft(monkeypatch):
-    """When the in-flight answer text is rewritten, Draft must not keep stale prefixes."""
+    """When the in-flight answer text is rewritten, the display must not keep stale prefixes."""
     emitted: list[dict] = []
 
     def cap(ev: dict) -> None:
@@ -87,11 +87,10 @@ def test_stream_answer_rewrite_resets_draft(monkeypatch):
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     answer_events = [e for e in emitted if e.get("type") == "answer"]
     assert answer_events
-    assert all(e.get("full_snapshot") for e in answer_events)
     assert answer_events[-1]["text"] == "Here are your emails"
     assert any(e.get("type") == "answer_reset" for e in emitted)
     assert ": noreply" not in answer_events[-1]["text"]
@@ -107,16 +106,6 @@ def test_merge_stream_content_cumulative_only():
     acc = '{"action":"tool_call","tool":"search_web"'
     chunk = "tool_call"
     assert merge_stream_content(acc, chunk) == acc + chunk
-
-
-def test_merge_visible_answer_text_overlapping_prefix():
-    assert merge_visible_answer_text("Donald Trump.", "The current President") == (
-        "Donald Trump.The current President"
-    )
-    assert merge_visible_answer_text("Hello", "lo world") == "Hello world"
-    assert merge_visible_answer_text("2 + 2 equals 4. ", "+ 2 equals 4.") == "2 + 2 equals 4. "
-    assert merge_visible_answer_text("2 + 2 equals 4.", " equals 4.") == "2 + 2 equals 4."
-    assert merge_visible_answer_text("2 +", " 2") == "2 + 2"
 
 
 def test_merge_stream_emits_partial_answer_events(monkeypatch):
@@ -145,20 +134,19 @@ def test_merge_stream_emits_partial_answer_events(monkeypatch):
     msg, _, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == '{"action":"answer","answer":"Hello"}'
     assert streamed is True
     answer_events = [e for e in emitted if e.get("type") == "answer"]
     assert answer_events
     assert all(e.get("partial") for e in answer_events)
-    assert all(e.get("full_snapshot") for e in answer_events)
     assert answer_events[-1]["text"] == "Hello"
     assert llm_streaming.assistant_answer_was_streamed()
 
 
 def test_merge_stream_plain_text_answer_events(monkeypatch):
-    """Native-mode plain text answers should Draft-stream like JSON answer field."""
+    """Native-mode plain text answers should stream like the JSON answer field."""
     emitted: list[dict] = []
 
     def cap(ev: dict) -> None:
@@ -174,7 +162,7 @@ def test_merge_stream_plain_text_answer_events(monkeypatch):
     msg, _, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == "The president is Joe Biden."
     assert streamed is True
@@ -204,7 +192,7 @@ def test_merge_stream_bare_tool_json_does_not_draft_stream(monkeypatch):
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert not any(e.get("type") == "answer" for e in emitted)
 
@@ -231,7 +219,7 @@ def test_merge_stream_tool_call_buffers_no_answer_stream(monkeypatch):
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert not any(e.get("type") == "answer" for e in emitted)
     assert not any(e.get("type") == "progress" for e in emitted)
@@ -257,7 +245,7 @@ def test_merge_stream_cumulative_chunks_do_not_double_answer(monkeypatch):
     msg, _, streamed = llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == full
     assert streamed is True
@@ -288,7 +276,7 @@ def test_merge_hosted_stream_accumulates_answer(monkeypatch):
     msg, usage, streamed = llm_streaming.merge_hosted_stream_chunks(
         iter(sse),
         stream_user_visible=True,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
     )
     assert msg["content"] == content
     assert usage is None
@@ -337,6 +325,73 @@ def test_stream_is_stopped_when_generation_runs_away():
             yield json.dumps({"message": {"content": "\n \n"}})
 
     it = lines()
-    msg, _usage, _ = llm_streaming.merge_stream_message_chunks(it, agent_stream_thinking_enabled=lambda: False)
+    msg, _usage, _ = llm_streaming.merge_stream_message_chunks(it, show_thinking_enabled=lambda: False)
     assert msg["content"] == '{"action":"answer","answer":"hi"}'
     assert sum(1 for _ in it) > 90000  # stopped early: most of the stream was never read
+
+
+def _stream_events(monkeypatch, messages, *, show_thinking=False):
+    emitted: list[dict] = []
+    monkeypatch.setattr(llm_streaming, "sink_emit", lambda ev: emitted.append(dict(ev)))
+    lines = [
+        json.dumps({"message": m, "done": i == len(messages) - 1}) for i, m in enumerate(messages)
+    ]
+    llm_streaming.merge_stream_message_chunks(
+        iter(lines),
+        stream_user_visible=True,
+        show_thinking_enabled=lambda: show_thinking,
+    )
+    return [e for e in emitted if e.get("type") != "gen_rate"]
+
+
+def test_each_generation_commits_its_reply_text(monkeypatch):
+    """Text streamed before a tool call is closed off, so the next reply starts a new block."""
+    events = _stream_events(
+        monkeypatch,
+        [
+            {"content": "Let me check"},
+            {"content": " the files."},
+            {"tool_calls": [{"function": {"name": "list_directory", "arguments": {"path": "."}}}]},
+        ],
+    )
+    assert [e["type"] for e in events] == ["answer", "answer", "answer_commit"]
+    assert events[1]["text"] == "Let me check the files."
+
+
+def test_generation_without_visible_text_commits_nothing(monkeypatch):
+    events = _stream_events(
+        monkeypatch,
+        [{"tool_calls": [{"function": {"name": "list_directory", "arguments": {}}}]}],
+    )
+    assert events == []
+
+
+def test_thinking_events_are_plain_text_then_done(monkeypatch):
+    events = _stream_events(
+        monkeypatch,
+        [{"thinking": "Two plus"}, {"thinking": " two."}, {"content": "4"}],
+        show_thinking=True,
+    )
+    assert [e["type"] for e in events] == [
+        "thinking",
+        "thinking",
+        "thinking_done",
+        "answer",
+        "answer_commit",
+    ]
+    assert "".join(e["text"] for e in events[:2]) == "Two plus two."
+
+
+def test_thinking_hidden_when_show_thinking_is_off(monkeypatch):
+    events = _stream_events(monkeypatch, [{"thinking": "secret"}, {"content": "4"}])
+    assert [e["type"] for e in events] == ["answer", "answer_commit"]
+
+
+def test_streamed_json_answer_only_ever_grows(monkeypatch):
+    """Escapes split across chunks must not make the visible text change behind the cursor."""
+    full = '{"action":"answer","answer":"Line one.\\nSay \\"hi\\" caf\\u00e9 done"}'
+    events = _stream_events(monkeypatch, [{"content": ch} for ch in full])
+    texts = [e["text"] for e in events if e["type"] == "answer"]
+    assert texts[-1] == 'Line one.\nSay "hi" caf\u00e9 done'
+    assert all(b.startswith(a) for a, b in zip(texts, texts[1:]))
+    assert not any(e["type"] == "answer_reset" for e in events)

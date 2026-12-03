@@ -24,17 +24,19 @@ def make_demo_emitter() -> Callable[[dict], None]:
             text = str(text)
         end = ev.get("end", "\n")
         flush = bool(ev.get("flush", True))
-        if not text and end == "\n":
-            return
         nonlocal in_thinking
+        if t in ("answer", "answer_commit", "answer_reset", "final_answer"):
+            # Reply text; this demo prints ``res["answer"]`` once the turn is done instead.
+            return
         if t == "thinking":
-            # Markers come through as separate lines; treat following lines as thinking
-            # until we see [Done thinking].
-            if "[Thinking]" in text:
-                in_thinking = True
-            if "[Done thinking]" in text:
-                in_thinking = False
-            print(text, file=sys.stderr, end=end, flush=flush)
+            in_thinking = True
+            print(text, file=sys.stderr, end="", flush=flush)
+            return
+        if t == "thinking_done":
+            in_thinking = False
+            print(file=sys.stderr, flush=True)
+            return
+        if not text and end == "\n":
             return
 
         if t in ("progress", "warning"):

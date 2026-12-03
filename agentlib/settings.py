@@ -30,11 +30,10 @@ DEFAULT_SETTINGS: dict = {
         "repl_buffered_line": False,
         "thinking": False,
         "thinking_level": "",
-        "stream_thinking": False,
-        # Stream assistant answer text incrementally during LLM generation (REPL/TUI).
-        "stream_assistant": True,
-        # Show a live "Draft:" block while streaming (CLI/TUI). When false, stream plain text only.
-        "show_draft": False,
+        # Show reply text while the model is generating it; when false, only the finished answer.
+        "streaming": True,
+        # Show the model's reasoning when it sends any.
+        "show_thinking": True,
         # Ollama tool transport: "native" (Ollama tools API) or "json" (format:json agent protocol).
         "tool_call_mode": "native",
         "search_web_max_results": 5,
@@ -416,6 +415,9 @@ class AgentSettings:
                     }
                 else:
                     aliases = {k: k for k in (DEFAULT_SETTINGS.get("agent") or {}).keys()}
+                    # Names used by prefs files saved before the display options were renamed.
+                    aliases["stream_assistant"] = "streaming"
+                    aliases["stream_thinking"] = "show_thinking"
                 if lk not in aliases:
                     continue
                 self.set((group, aliases[lk]), v)

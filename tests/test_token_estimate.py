@@ -70,7 +70,7 @@ def test_stream_calibration_updates_estimator():
     llm_streaming.merge_stream_message_chunks(
         iter(lines),
         stream_user_visible=False,
-        agent_stream_thinking_enabled=lambda: False,
+        show_thinking_enabled=lambda: False,
         chars_per_token_estimator=est,
     )
     assert est.calibration_observations >= 1

@@ -48,7 +48,7 @@ After each swap the app reconciles every live session it built (`AgentSession.mc
 
 ### Concurrency
 
-`agent_tui.py` runs each lane's turn on its own thread against one shared `AgentApp`. Per-turn scratch state must therefore be a **`ContextVar`** (a new thread starts with a fresh context), never a module global: see the emit sink and draft buffers in `agentlib/sink.py`, the "answer streamed" flag in `agentlib/llm/streaming.py`, the last raw Ollama message in `agentlib/llm/calls.py`, and the parse note / tool transport in `agentlib/agent_json.py` (`tests/test_turn_state_isolation.py`). Deliberately process-wide: settings, the tool and MCP registries, the Playwright browser in `tools/web.py`, the `--debug_log` path, and `AgentApp._last_ollama_usage` (so `/usage` reports the most recent call from any lane).
+`agent_tui.py` runs each lane's turn on its own thread against one shared `AgentApp`. Per-turn scratch state must therefore be a **`ContextVar`** (a new thread starts with a fresh context), never a module global: see the emit sink and terminal reply state in `agentlib/sink.py`, the "answer streamed" flag in `agentlib/llm/streaming.py`, the last raw Ollama message in `agentlib/llm/calls.py`, and the parse note / tool transport in `agentlib/agent_json.py` (`tests/test_turn_state_isolation.py`). Deliberately process-wide: settings, the tool and MCP registries, the Playwright browser in `tools/web.py`, the `--debug_log` path, and `AgentApp._last_ollama_usage` (so `/usage` reports the most recent call from any lane).
 
 ## Data directories
 

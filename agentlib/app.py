@@ -562,19 +562,15 @@ class AgentApp:
     # --- LLM calls (overridable in tests by monkeypatching these methods) ---
 
     def _stream_user_visible_enabled(self) -> bool:
-        from agentlib.sink import emit_sink_active
-
-        return bool(
-            self.settings_get_bool(("agent", "stream_assistant"), True) or emit_sink_active()
-        )
+        return bool(self.settings_get_bool(("agent", "streaming"), True))
 
     def merge_stream_message_chunks(self, lines_iter, *, stream_chunks: bool = False):
         return streaming.merge_stream_message_chunks(
             lines_iter,
             stream_chunks=stream_chunks,
             stream_user_visible=self._stream_user_visible_enabled() and not stream_chunks,
-            agent_stream_thinking_enabled=lambda: bool(
-                self.settings_get_bool(("agent", "stream_thinking"), False)
+            show_thinking_enabled=lambda: bool(
+                self.settings_get_bool(("agent", "show_thinking"), True)
             ),
             ollama_usage_from_chat_response_fn=streaming.ollama_usage_from_chat_response,
             chars_per_token_estimator=self._chars_per_token_estimator,
@@ -585,8 +581,8 @@ class AgentApp:
             sse_iter,
             stream_chunks=stream_chunks,
             stream_user_visible=self._stream_user_visible_enabled() and not stream_chunks,
-            agent_stream_thinking_enabled=lambda: bool(
-                self.settings_get_bool(("agent", "stream_thinking"), False)
+            show_thinking_enabled=lambda: bool(
+                self.settings_get_bool(("agent", "show_thinking"), True)
             ),
             chars_per_token_estimator=self._chars_per_token_estimator,
         )
@@ -966,7 +962,6 @@ class AgentApp:
             max_ask_user=lambda: max(0, self.settings_get_int(("agent", "max_ask_user"), 0)),
             call_mcp_tool=lambda tid, p: self.call_mcp_tool(tid, p),
             ollama_tool_call_mode=self.ollama_tool_call_mode,
-            show_draft_enabled=lambda: self.settings_get_bool(("agent", "show_draft"), False),
             web_verification_enabled=self.web_verification_enabled,
         )
         if agent_progress is None:
@@ -1423,7 +1418,7 @@ class AgentApp:
             ollama_request_think_value=self.ollama_request_think_value,
             agent_thinking_level=lambda: self.settings_get_str(("agent", "thinking_level"), ""),
             agent_thinking_enabled_default_false=lambda: self.settings_get_bool(("agent", "thinking"), False),
-            agent_stream_thinking_enabled=lambda: self.settings_get_bool(("agent", "stream_thinking"), False),
+            show_thinking_enabled=lambda: self.settings_get_bool(("agent", "show_thinking"), True),
             verbose_ack_message=self.verbose_ack_message,
             parse_while_repl_tokens=parse_while_repl_tokens,
             call_while_condition_judge=self.while_condition_judge,
