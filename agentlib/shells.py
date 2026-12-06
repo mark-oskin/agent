@@ -43,10 +43,13 @@ _NAME_RE = re.compile(r"[^A-Za-z0-9_.@-]+")
 _SSH_VALUE_FLAGS = frozenset("BbcDEeFIiJLlmOopQRSWw")
 # Options that only make sense with a terminal or without a shell; dropped when we connect.
 _SSH_DROP_FLAGS = frozenset("tTNfnGgMsVv")
+_LOGIN_SHELLS = frozenset({"bash", "sh", "zsh", "ksh", "dash", "fish", "tcsh", "csh"})
 _SHELL_META_RE = re.compile(r"[|;&<>`$()\n]")
 
-# Remote side: a login bash where there is one, so PATH is what the user has there.
-_REMOTE_SHELL = "command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l"
+# Remote side: a login bash where there is one, so PATH is what the user has there. The
+# account's own shell runs this line and may be tcsh or fish, so all it is asked to do is
+# start sh; the rest is read by sh.
+_REMOTE_SHELL = "exec sh -c 'command -v bash >/dev/null 2>&1 && exec bash -l; exec sh -l'"
 
 
 @dataclass
@@ -71,8 +74,9 @@ def clamp_timeout(timeout: object) -> int:
 def parse_ssh_login(command: str) -> Optional[List[str]]:
     """Arguments for a connection when ``command`` is ``ssh`` to a host with nothing to run there.
 
-    ``ssh host``, ``ssh -p 2222 me@host`` → the arguments to keep. ``ssh host uptime``, a
-    pipeline, or anything that is not a plain ssh login → ``None`` (it runs as a normal command).
+    ``ssh host``, ``ssh -p 2222 me@host`` → the arguments to keep. Asking for a shell there
+    (``ssh host -t bash``, ``ssh host bash -l``) is a login too. ``ssh host uptime``, a
+    pipeline, or anything else → ``None`` (it runs as a normal command).
     """
     text = (command or "").strip()
     if not text or _SHELL_META_RE.search(text):
@@ -88,8 +92,13 @@ def parse_ssh_login(command: str) -> Optional[List[str]]:
     i = 1
     while i < len(toks):
         tok = toks[i]
-        if host:
-            return None  # something after the host: a command to run there
+        if host and not tok.startswith("-"):
+            # Something to run there. Only a bare shell still means "log me in".
+            rest = toks[i:]
+            is_shell = os.path.basename(rest[0]) in _LOGIN_SHELLS and all(
+                t in ("-l", "-i", "-li", "-il", "--login") for t in rest[1:]
+            )
+            return keep if is_shell else None
         if tok.startswith("-") and len(tok) > 1:
             letters = tok[1:]
             flag = letters[0]
@@ -412,6 +421,22 @@ class ShellSet:
         self.shells[name] = sh
         return sh, ""
 
+    def _resolve(self, wanted: object) -> str:
+        """The open shell a name refers to; the current one when it refers to none.
+
+        A name never opens a shell here. Models fill this in with guesses ("bash", "barb" for
+        a connection to barb.example.edu), and a guess must not move a command to another
+        computer.
+        """
+        name = clean_name(wanted)
+        if not name or name in self.shells:
+            return name or self.current
+        low = name.lower()
+        for known, sh in self.shells.items():
+            if low in known.lower() or (sh.host and low in sh.host.lower()):
+                return known
+        return self.current
+
     def describe(self) -> List[str]:
         """One line per shell, the current one marked."""
         rows = []
@@ -494,7 +519,7 @@ class ShellSet:
         """Run in the current shell, or in the one named. Returns ``(result, shell, notes)``."""
         notes: List[str] = []
         with self._lock:
-            name = clean_name(shell) or self.current
+            name = self._resolve(shell)
             is_current = name == self.current
             sh, err = self._get(name)
             if sh is None:
@@ -504,6 +529,8 @@ class ShellSet:
                 want = self._get_dir()
                 if want and sh.cwd and os.path.realpath(want) != os.path.realpath(sh.cwd):
                     sh.run("cd -- " + shlex.quote(want), 10)
+        if not sh.alive:
+            sh.start()  # so "before" is where the shell really is (a failure is reported by run)
         before = sh.cwd
         res = sh.run(command, timeout)
         with self._lock:

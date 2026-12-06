@@ -54,7 +54,7 @@ When the model runs a bare `ssh HOST` (no command after the host), a shell is op
 - **File tools stay on this computer.** `read_file`, `edit_file` and the others do not reach the host. Every result from a remote shell says so, and the model is told to use shell commands (`cat`, `sed`) for files there.
 - **`/cd DIR`** changes the directory on the host while a remote shell is current.
 - **A timeout closes the connection.** A command cannot be interrupted over the link, so the shell is dropped and commands run on this computer again. The command may still be running on the host.
-- `ssh HOST COMMAND` (with something to run) is an ordinary one-off command and opens nothing.
+- `ssh HOST COMMAND` (with something to run) is an ordinary one-off command and opens nothing. Asking only for a shell (`ssh HOST -t bash`) counts as a login.
 
 Every result from a remote shell names the host it ran on.
 
@@ -73,7 +73,7 @@ A session has a current shell and can hold others by name, up to eight.
 | `/shell close [NAME]` | Close a shell (default: the current one). |
 | `/shell restart` | Close the current shell and start it clean. |
 
-The model can also keep a second shell without switching, by passing a `shell` name on one `run_command` call (for example a `server` shell beside the main one). Only the current shell moves the session's directory.
+The model switches shells the same way you do, by running `/shell use NAME` through `session_command`. Only the current shell moves the session's directory.
 
 In `agent_tui`, each lane has its own shells. A `/fork` starts with a fresh shell in the parent's directory; it does not share the parent's variables.
 

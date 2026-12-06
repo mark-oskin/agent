@@ -128,25 +128,33 @@ def test_exit_ends_the_shell_and_the_next_command_starts_a_new_one(tmp_path, box
 def test_named_shells_are_separate_and_do_not_move_the_session(tmp_path, box):
     (tmp_path / "a").mkdir()
     ss, state = box(tmp_path)
+    assert ss.open_local("side") == "" and ss.use("local") == ""
     _run(ss, "cd a", shell="side")
     assert state["dir"] == os.path.realpath(tmp_path)  # only the current shell moves the session
     assert _run(ss, "pwd")[0].stdout.strip() == os.path.realpath(tmp_path)
     assert _run(ss, "pwd", shell="side")[0].stdout.strip().endswith("/a")
-    # What a model writes when it means "the shell" is not a second shell.
-    for junk in ("bash", "default", "", "zsh"):
-        _run(ss, "true", shell=junk)
-    assert sorted(ss.shells) == ["local", "side"]
     assert ss.use("nope").startswith("No shell is named")
     assert ss.use("side") == "" and state["dir"].endswith("/a")
+
+
+def test_a_guessed_shell_name_never_opens_a_shell(tmp_path, box, fake_ssh):
+    """Models fill the name in; a guess must not move the command to another computer."""
+    ss, _ = box(tmp_path)
+    for junk in ("bash", "default", "", "zsh", "server", "ssh-barb"):
+        _run(ss, "true", shell=junk)
+    assert sorted(ss.shells) == ["local"]
+    ss.connect(["barb.example.edu"])
+    for guess in ("barb", "ssh-barb", "bash", "BARB.example.edu", "whatever"):
+        assert "remote_home" in _run(ss, "pwd", shell=guess)[0].stdout
+    assert sorted(ss.shells) == ["barb.example.edu", "local"]
 
 
 def test_the_number_of_shells_is_limited(tmp_path, box, monkeypatch):
     monkeypatch.setattr(S, "MAX_SHELLS", 2)
     ss, _ = box(tmp_path)
     _run(ss, "true")
-    _run(ss, "true", shell="two")
-    res, text = _run(ss, "true", shell="three")
-    assert "2 shells are open already" in text and res.exit_code is None
+    assert ss.open_local("two") == ""
+    assert "2 shells are open already" in ss.open_local("three")
 
 
 def test_a_cd_by_the_user_reaches_a_running_shell(tmp_path, box):
@@ -162,6 +170,10 @@ def test_ssh_logins_are_told_apart_from_ssh_commands():
     assert S.parse_ssh_login("ssh -p 2222 me@host") == ["-p", "2222", "me@host"]
     assert S.parse_ssh_login("ssh -tt -i ~/.ssh/k -p22 me@h") == ["-i", "~/.ssh/k", "-p22", "me@h"]
     assert S.parse_ssh_login("/usr/bin/ssh -vN h") == ["h"]
+    # Asking for a shell on the host is a login, and ssh takes options after the host too.
+    assert S.parse_ssh_login("ssh barb.example.edu -t bash") == ["barb.example.edu"]
+    assert S.parse_ssh_login("ssh me@h -p 2222 /bin/bash -l") == ["me@h", "-p", "2222"]
+    assert S.parse_ssh_login("ssh h bash -c ls") is None
     for not_a_login in ("ssh host uptime", "ssh host | cat", "ssh h; ls", "echo ssh host", "ssh -p", "ssh", "sshd h"):
         assert S.parse_ssh_login(not_a_login) is None
     assert S.ssh_host_of(["-p", "2222", "me@host"]) == "me@host"
@@ -174,6 +186,8 @@ def test_a_remote_shell_keeps_state_and_says_where_it_ran(tmp_path, box, fake_ss
     sh, err = ss.connect(["-p", "2222", "me@buildbox"])
     assert err == "" and sh.remote and ss.current == "me@buildbox" and ss.remote_host() == "me@buildbox"
     args = (fake_ssh / ".ssh_args").read_text()
+    # The account's shell on the host may be tcsh or fish: it is only asked to start sh.
+    assert "exec sh -c '" in args
     assert "BatchMode=yes" in args and "-T" in args and "-p 2222 me@buildbox" in args
 
     res, text = _run(ss, "cd srv && pwd")
@@ -271,7 +285,7 @@ def test_ssh_typed_by_the_model_opens_a_remote_shell(session, fake_ssh):
     assert "* me@buildbox" in listing and "local" in listing
     assert "closed" in tool("exit")
     out = tool("ssh badhost")
-    assert out.startswith("Command error: could not connect to badhost") and "Connection refused" in out
+    assert out.startswith("Command error: could not connect to badhost. ssh said:") and "Connection refused" in out
     # ssh with something to run there is an ordinary command.
     assert "Exit code" in tool("ssh me@buildbox echo hi")
 

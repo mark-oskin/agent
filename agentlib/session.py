@@ -349,9 +349,10 @@ class AgentSession:
         if sh is None:
             host = shells_mod.ssh_host_of(ssh_args)
             return (
-                f"Command error: could not connect to {host}: {err}. "
-                "Only key-based logins work here (no password or passphrase prompt, and the host "
-                "must already be known: connect once by hand in a terminal first)."
+                f"Command error: could not connect to {host}. ssh said: {err}\n"
+                "If that is a login or host key problem: only logins that need no password or "
+                "passphrase prompt work here, and a host never connected to before must be "
+                "accepted once by hand in a terminal."
             )
         return (
             f"Connected to {sh.host}; the shell there is in {sh.cwd or '?'}. Commands now run on "
