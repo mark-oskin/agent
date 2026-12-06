@@ -13,7 +13,7 @@ A setting in the `agent` group goes by its bare name in the REPL (`streaming`); 
 
 ## Environment variables used by core code
 
-The main CLI does **not** read **`AGENT_BROWSER_ENGINE`** or **`BRAVE_SEARCH_API_KEY`** from the process environment. Configure the Playwright default engine with prefs **`default_browser_engine`** (`chromium` / `webkit` / `safari` aliases as in `tools/web.py`), and the Brave Search API key with **`brave_search_api_key`** when **`search_web_backend`** is **`brave`**.
+The main CLI does **not** read **`AGENT_BROWSER_ENGINE`** or **`BRAVE_SEARCH_API_KEY`** from the process environment. Configure the browser tools with the settings **`browser_engine`**, **`browser_headless`**, **`browser_executable`** and **`browser_profile_dir`** (see [Browser tools](browser.md)), and the Brave Search API key with **`brave_search_api_key`** when **`search_web_backend`** is **`brave`**.
 
 No other **`AGENT_*`** names are read via `os.environ` in **`agentlib/`** for the main CLI today. The tools directory and your own skills directory are the settings **`tools_dir`** and **`skills_dir`**, not separate `AGENT_TOOLS_DIR` / `AGENT_SKILLS_DIR` env vars.
 

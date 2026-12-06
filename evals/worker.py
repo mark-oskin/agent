@@ -78,6 +78,13 @@ def run_case(case, *, model: str, mode: str, workdir: str) -> dict:
     if case.web is not None:
         install_fake_web(case.web)
     _app, session = build_embedded_session(verbose=0)
+    for name in case.toolsets:
+        session.execute_line(f"/tools enable {name}")
+    site_url = ""
+    if case.site:
+        from evals import browser_site
+
+        _server, site_url = browser_site.start()
 
     run = Run(workdir=workdir)
 
@@ -97,7 +104,7 @@ def run_case(case, *, model: str, mode: str, workdir: str) -> dict:
 
     t0 = time.time()
     for prompt in case.prompts:
-        res = session.execute_line(prompt, emit=emit)
+        res = session.execute_line(prompt.replace("{site}", site_url), emit=emit)
         ans = res.get("answer") if isinstance(res, dict) else None
         run.answers.append(ans if isinstance(ans, str) else "")
         run.answered.append(bool(isinstance(res, dict) and res.get("answered")))

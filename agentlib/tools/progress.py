@@ -65,7 +65,9 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
     if t == "session_command":
         cmd = _clip(p.get("command"))
         return f"Tool: session_command command={cmd!r}" if cmd else "Tool: session_command"
-    return f"Tool: {t}"
+    # Plugin and MCP tools: show what they were called with, briefly.
+    bits = [f"{k}={_clip(v, 48)!r}" for k, v in list(p.items())[:3] if isinstance(v, (str, int, float, bool))]
+    return f"Tool: {t}" + (" " + " ".join(bits) if bits else "")
 
 
 def tool_progress_message_with_settings(tool: str, params: dict, *, settings) -> str:

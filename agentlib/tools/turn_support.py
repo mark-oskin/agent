@@ -144,26 +144,12 @@ def merge_tool_param_aliases(tool: str, params: dict, *, scalar_to_str_fn=scalar
                     p["content"] = t
                     p.pop(alt, None)
                     break
-    elif tool == "browser_navigate":
+    elif tool == "browser_open":
         if not st(p.get("url"), "").strip():
             for alt in ("href", "link", "uri", "target"):
                 t = st(p.get(alt), "").strip()
                 if t:
                     p["url"] = t
-                    p.pop(alt, None)
-                    break
-    elif tool in ("browser_click", "browser_fill", "browser_type", "browser_press", "browser_snapshot", "browser_wait"):
-        if not st(p.get("selector"), "").strip():
-            for alt in ("css", "locator", "element"):
-                t = st(p.get(alt), "").strip()
-                if t:
-                    p["selector"] = t
-                    p.pop(alt, None)
-                    break
-        if tool in ("browser_fill", "browser_type") and p.get("text") is None:
-            for alt in ("value", "input", "string"):
-                if p.get(alt) is not None:
-                    p["text"] = p.get(alt)
                     p.pop(alt, None)
                     break
     elif tool == "grep":
@@ -228,23 +214,6 @@ def merge_tool_param_aliases(tool: str, params: dict, *, scalar_to_str_fn=scalar
                     p.pop(alt, None)
                     break
     return p
-
-
-def prepare_plugin_tool_browser_params(tool: str, params: dict, *, default_engine: str) -> dict:
-    """
-    For Playwright ``browser_*`` plugin tools, set ``parameters.engine`` when the model
-    omitted both ``engine`` and ``browser`` (prefs ``agent.default_browser_engine``).
-    """
-    if not str(tool).startswith("browser_"):
-        return params if isinstance(params, dict) else {}
-    if not isinstance(params, dict):
-        return {}
-    out = dict(params)
-    if out.get("engine") is not None or out.get("browser") is not None:
-        return out
-    raw = (default_engine or "").strip()
-    out["engine"] = raw if raw else "chromium"
-    return out
 
 
 def ensure_tool_defaults(tool: str, params: dict, user_query: str, *, scalar_to_str_fn=scalar_to_str) -> dict:

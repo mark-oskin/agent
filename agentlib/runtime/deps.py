@@ -63,7 +63,6 @@ class ConversationTurnDeps:
     is_tool_result_weak_for_dedup: Callable[[str], bool]
     tool_result_user_message: Callable[..., str]
     call_mcp_tool: Callable[[str, dict], str]
-    default_browser_engine: Callable[[], str]
     # agent.web_verification: router calls + "must verify on the web" answer gates (off by default).
     web_verification_enabled: Callable[[], bool] = lambda: False
     # Largest tool result (characters) to hand the model, scaled to its context window.

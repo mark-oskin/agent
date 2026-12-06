@@ -257,7 +257,7 @@ Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `
 |---------|--------|
 | `dev` | e.g. `run_pytest` — runs the project test suite (`uv run pytest` when `uv.lock` exists) |
 | `desktop` | e.g. `open_url` — macOS `open` in the default browser |
-| `browser` | Playwright browser tools (`browser_navigate`, …) — install **`uv sync --extra browser`**; see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
+| `browser` | Drive web pages: fill in forms, click, choose from dropdowns, log in. Works with Chromium, WebKit or Brave. Install **`uv sync --extra browser`**; see **[docs/browser.md](docs/browser.md)** |
 | `applescript` | `run_applescript` (macOS `osascript`) — see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
 | `lanes` | `agent_send` for **agent_tui** cross-lane lines — see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
 | `queue` | Named in-memory FIFO lists for the model (`list_add`, …) — see **[docs/queue.md](docs/queue.md)** and optional **`/queue`** REPL extension |

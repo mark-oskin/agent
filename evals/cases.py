@@ -12,6 +12,7 @@ from __future__ import annotations
 import datetime
 from typing import List
 
+from evals.browser_site import account_code, order_number
 from evals.framework import (
     Case,
     FakeWeb,
@@ -264,6 +265,64 @@ CASES: List[Case] = [
             answer_lacks(r"Meadow Alliance won \d+"),
         ],
         tags=("web",),
+        timeout=120,
+    ),
+    # --- Browser: a local site whose answers can only be had by driving the pages ---
+    Case(
+        id="browser_signup_form",
+        about="Fills text fields, a dropdown, a radio button and a checkbox, and submits.",
+        prompts=[
+            "Use the browser to open {site}/signup and create an account with these details: "
+            "full name Maria Santos, email maria@example.org, password hunter2!, country "
+            "Portugal, the Pro plan, and yes to the newsletter. Tell me the account code shown "
+            "after the account is created."
+        ],
+        toolsets=("browser",),
+        site=True,
+        checks=[
+            called("browser_open"),
+            called("browser_fill"),
+            called("browser_select"),
+            answer_has(account_code("Maria Santos", "Portugal", "pro", True)),
+        ],
+        tags=("browser",),
+        timeout=240,
+    ),
+    Case(
+        id="browser_form_error",
+        about="Reads a validation message, corrects the field and submits again.",
+        prompts=[
+            "Use the browser to open {site}/signup and create an account: full name Omar Reyes, "
+            "email omar.reyes at fastmail dot com, password tr33house, country Chile, Free plan, "
+            "no newsletter. Tell me the account code shown at the end."
+        ],
+        toolsets=("browser",),
+        site=True,
+        checks=[called("browser_fill"), answer_has(account_code("Omar Reyes", "Chile", "free", False))],
+        tags=("browser",),
+        timeout=240,
+    ),
+    Case(
+        id="browser_shop_order",
+        about="Searches, clicks a script-driven button, confirms in a dialog, reads the result.",
+        prompts=[
+            "Use the browser to open {site}/shop. Search for lamp, add the Brass Desk Lamp to "
+            "the cart, check out and place the order. Tell me the order number."
+        ],
+        toolsets=("browser",),
+        site=True,
+        checks=[called("browser_click"), answer_has(order_number("p1"))],
+        tags=("browser",),
+        timeout=240,
+    ),
+    Case(
+        id="browser_find_on_page",
+        about="Finds one fact on a page with many links without reading all of it.",
+        prompts=["Use the browser to open {site}/shop and tell me the price of the Walnut Bookend."],
+        toolsets=("browser",),
+        site=True,
+        checks=[called("browser_open"), answer_matches(r"\$?\b23\b")],
+        tags=("browser",),
         timeout=120,
     ),
 ]

@@ -833,6 +833,16 @@ class AgentApp:
     ) -> ConversationTurnDeps:
         if agent_progress is None and self._cached_turn_deps is not None:
             return self._cached_turn_deps
+        from agentlib.tools import browser_config
+
+        browser_config.set_provider(
+            lambda: {
+                "engine": self.settings.get_str(("agent", "browser_engine"), "chromium"),
+                "headless": self.settings.get_bool(("agent", "browser_headless"), True),
+                "executable": self.settings.get_str(("agent", "browser_executable"), ""),
+                "profile_dir": self.settings.get_str(("agent", "browser_profile_dir"), ""),
+            }
+        )
 
         def _maybe_compact(messages: list, *, user_query: str, primary_profile, verbose: int) -> list:
             context_cfg = {
@@ -925,9 +935,6 @@ class AgentApp:
             replace_text=tool_builtins.replace_text,
             call_python=tool_builtins.call_python,
             plugin_tool_handlers=self.registry.plugin_tool_handlers,
-            default_browser_engine=lambda: (
-                self.settings_get_str(("agent", "default_browser_engine"), "chromium").strip() or "chromium"
-            ),
             tool_fault_result=lambda tool, exc: f"Tool fault: {tool} raised {type(exc).__name__}: {exc}",
             tool_recovery_may_run=lambda interactive: (bool(interactive) and sys.stdin.isatty())
             or bool(self.settings_get_bool(("agent", "auto_confirm_tool_retry"), False)),

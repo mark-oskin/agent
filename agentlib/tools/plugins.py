@@ -121,3 +121,16 @@ def plugin_tool_entries() -> tuple[tuple[str, str, tuple[str, ...]], ...]:
             entries.append((tid, desc, aliases_t))
     return tuple(entries)
 
+
+
+def plugin_tool_is_repeatable(tool_id: str) -> bool:
+    """True for a plugin tool that declares ``"repeatable": True``.
+
+    Such a tool acts on state that its own calls change (a browser page), so calling it
+    twice with the same parameters is not a duplicate.
+    """
+    ts = PLUGIN_TOOLSETS.get(PLUGIN_TOOL_TO_TOOLSET.get(str(tool_id), ""))
+    for td in (ts or {}).get("tools") or ():
+        if isinstance(td, dict) and str(td.get("id") or "") == str(tool_id):
+            return bool(td.get("repeatable"))
+    return False

@@ -68,6 +68,10 @@ A skill reaches the model in one of two places. The skill **in use** for the ses
 
 Code lives in **`agentlib/skills/`**: `loader.load_skills`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The command is `agentlib/skill_commands.py`; the session runs a request in `AgentSession._run_with_selected_skill`.
 
+### Browser toolset
+
+`tools/web.py` (user guide: [docs/browser.md](docs/browser.md)). A script run inside the page (`_WALK_JS`) turns it into a list of text runs and numbered elements; the numbers are written onto the elements as a `data-agent-ref` attribute and never reused. Rendering, paging, `find` and the after-action diff are pure functions over that list (`render_view`, `diff_items`) and are tested without a browser. All Playwright calls run on one worker thread (`_on_browser_thread`), because Playwright's sync API is bound to the thread that started it and each TUI lane runs turns on its own. Settings reach the plugin through `agentlib/tools/browser_config.py`. A plugin tool marked `"repeatable": True` is exempt from the turn loop's duplicate-call guard. The test site is `evals/browser_site.py`.
+
 ## Prompts
 
 Everything the model is told is built in `agentlib/prompts.py` (system message), `agentlib/llm/tool_schemas.py` (tool definitions and the recovery nudges) and `agentlib/tools/turn_support.py::tool_result_user_message` (tool results). The target includes ~1B local models, which shapes the rules:

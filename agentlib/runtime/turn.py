@@ -9,6 +9,7 @@ from agentlib.agent_json import consume_last_json_parse_note
 from agentlib.prompts import messages_for_agent_api_call
 from agentlib.sink import sink_emit
 from agentlib.tools import mcp_registry, turn_support
+from agentlib.tools.plugins import plugin_tool_is_repeatable
 from agentlib.tools.python_validate import (
     CALL_PYTHON_SHOWN_AS_TEXT_NOTE,
     answer_looks_like_garbled_tool_output,
@@ -652,13 +653,13 @@ def run_agent_conversation_turn(
             params = deps.merge_tool_param_aliases(tool, params)
             params = deps.ensure_tool_defaults(tool, params, user_query)
             params = turn_support.apply_session_cwd_tool_params(tool, params, deps)
-            if tool in deps.plugin_tool_handlers:
-                params = turn_support.prepare_plugin_tool_browser_params(
-                    tool, params, default_engine=deps.default_browser_engine()
-                )
             fp = deps.tool_params_fingerprint(tool, params)
             orig_fp = fp
-            dedupe_ok = tool not in ("read_file", "grep", "find_files", "task_list", "ask_user")
+            # Tools whose result depends on state the call itself changes (a browser page) are
+            # never "the same call again".
+            dedupe_ok = tool not in (
+                "read_file", "grep", "find_files", "task_list", "ask_user"
+            ) and not plugin_tool_is_repeatable(tool)
             skipped_duplicate = bool(dedupe_ok and fp in seen_tool_fingerprints)
             # Tools that may be repeated (a file can change between reads) are still stopped
             # when the model makes the very same call again and again with nothing in between.

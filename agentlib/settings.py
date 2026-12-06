@@ -34,7 +34,10 @@ DEFAULT_SETTINGS: dict = {
         "search_web_backend": "ddg",
         "search_enrich": True,
         "brave_search_api_key": "",
-        "default_browser_engine": "chromium",
+        "browser_engine": "chromium",
+        "browser_headless": True,
+        "browser_executable": "",
+        "browser_profile_dir": "",
         "debug_search_web": False,
         "searxng_url": "https://searx.party",
         "auto_confirm_tool_retry": False,
@@ -94,7 +97,10 @@ SETTING_HELP: dict = {
     "search_web_backend": "Search engine: ddg, searxng or brave.",
     "search_enrich": "Add today's date to searches about current events.",
     "brave_search_api_key": "API key for the brave search backend.",
-    "default_browser_engine": "Browser engine for the browser tools: chromium or webkit.",
+    "browser_engine": "Engine for the browser tools: chromium, or webkit (the engine Safari uses).",
+    "browser_headless": "Run the browser without a window; off shows the window.",
+    "browser_executable": "Path to a Chromium-family browser to drive, such as Brave (empty: Playwright's own).",
+    "browser_profile_dir": "Directory that keeps the browser's cookies and logins between runs (empty: start clean).",
     "debug_search_web": "Log what the web search backend returned.",
     "searxng_url": "Address of the SearXNG server for the searxng backend.",
     "auto_confirm_tool_retry": "Retry a failed tool call with corrected arguments without asking.",
@@ -123,6 +129,7 @@ SETTING_CHOICES: dict = {
     "thinking": ("off", "on", "low", "medium", "high"),
     "tool_call_mode": ("native", "json"),
     "search_web_backend": ("ddg", "searxng", "brave"),
+    "browser_engine": ("chromium", "webkit"),
 }
 
 

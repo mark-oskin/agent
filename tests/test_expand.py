@@ -886,22 +886,6 @@ def test_brave_search_api_key_prefs_only_ignores_env(monkeypatch):
     assert ws.brave_search_api_key(settings=settings) == "prefkey"
 
 
-def test_prepare_plugin_tool_browser_params():
-    from agentlib.tools import turn_support as ts
-
-    assert ts.prepare_plugin_tool_browser_params("write_file", {"path": "a"}, default_engine="webkit") == {"path": "a"}
-    assert ts.prepare_plugin_tool_browser_params("browser_navigate", {"url": "https://x/"}, default_engine="webkit") == {
-        "url": "https://x/",
-        "engine": "webkit",
-    }
-    assert ts.prepare_plugin_tool_browser_params(
-        "browser_navigate",
-        {"url": "https://x/", "engine": "chromium"},
-        default_engine="webkit",
-    ) == {"url": "https://x/", "engine": "chromium"}
-    assert ts.prepare_plugin_tool_browser_params("browser_click", {}, default_engine="") == {"engine": "chromium"}
-
-
 def test_search_web_brave_missing_key_returns_instructions():
     from agentlib.tools import websearch as ws
 

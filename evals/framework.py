@@ -1,7 +1,7 @@
 """Building blocks for eval cases: the case itself, what a run produced, and the checks.
 
 A case is a prompt (or several, for a multi-turn conversation), optional files to start
-with, an optional fake web, and checks on what came out. Checks are small functions that
+with, an optional fake web or local test site, and checks on what came out. Checks are small functions that
 return ``None`` when satisfied or a short message saying what was wrong.
 """
 
@@ -59,6 +59,10 @@ class Case:
     checks: Sequence[Check]
     files: Dict[str, str] = field(default_factory=dict)
     web: Optional[FakeWeb] = None
+    # Plugin toolsets to switch on, and whether to serve the local test site
+    # (evals/browser_site.py); "{site}" in a prompt becomes its address.
+    toolsets: Tuple[str, ...] = ()
+    site: bool = False
     tags: Tuple[str, ...] = ()
     timeout: int = 90  # seconds for the whole case
     about: str = ""
