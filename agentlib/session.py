@@ -21,6 +21,11 @@ from agentlib.tools.routing import preferred_web_search_tool
 from agentlib.tools.turn_support import resolve_path_under_session
 from agentlib.tui_parse import parse_send_command, parse_turn_command
 from agentlib.tools import builtins as tool_builtins
+from agentlib import shells as shells_mod
+from agentlib.shells import ShellSet
+
+# The stock command runner, to tell when a host or a test put its own in its place.
+_BUILTIN_RUN_COMMAND = tool_builtins.run_command
 from agentlib.context.compaction import (
     approx_message_tokens,
     format_messages_for_summary,
@@ -236,9 +241,15 @@ class AgentSession:
         # Per-session isolation is handled via ``replace(session_cwd=…)`` and ``_rebind_session_fs_tools``.
         self._conversation_turn_deps = copy.copy(conversation_turn_deps)
         self.session_cwd = os.path.abspath(os.getcwd())
+        # Shells that stay open between commands (see agentlib/shells.py). A host that
+        # supplied its own command runner keeps it.
+        self._host_run_command = self._conversation_turn_deps.run_command
+        self.shells = ShellSet(lambda: self.session_cwd, self._set_session_cwd)
         self._conversation_turn_deps = replace(
             self._conversation_turn_deps,
             session_cwd=self.session_cwd,
+            get_session_cwd=lambda: self.session_cwd,
+            run_command=self._tool_run_command,
             execute_session_command=self._execute_session_command_for_tool,
         )
         self._rebind_session_fs_tools()
@@ -291,8 +302,62 @@ class AgentSession:
         return resolve_path_under_session(raw, self.session_cwd, self._conversation_turn_deps.scalar_to_str)
 
     def _session_run_command(self, cmd: object) -> str:
-        """Shell runner used by REPL ``/run_command`` / ``!`` (session cwd-aware)."""
-        return tool_builtins.run_command(cmd, cwd=self.session_cwd)
+        """Shell runner used by REPL ``/run_command`` / ``!``: the same shell the model uses."""
+        if not self._shells_in_use():
+            return tool_builtins.run_command(cmd, cwd=self.session_cwd)
+        return self._run_in_shell(cmd)
+
+    def _shells_in_use(self) -> bool:
+        """False when the setting is off or the command runner was replaced (tests, hosts)."""
+        if tool_builtins.run_command is not _BUILTIN_RUN_COMMAND:
+            return False
+        if self._host_run_command is not _BUILTIN_RUN_COMMAND:
+            return False
+        return self._settings_get(("agent", "shell_persistent")) is not False
+
+    def _set_session_cwd(self, path: str) -> None:
+        """The session's directory follows the current shell when it runs on this computer."""
+        if path and path != self.session_cwd and os.path.isdir(path):
+            self.session_cwd = path
+            self._rebind_session_fs_tools()
+
+    def _tool_run_command(self, cmd: object, cwd: Optional[str] = None, timeout=None, shell=None) -> str:
+        """The ``run_command`` tool."""
+        if not self._shells_in_use():
+            kwargs: dict = {}
+            if cwd is not None:
+                kwargs["cwd"] = cwd
+            if timeout is not None:
+                kwargs["timeout"] = timeout
+            return self._host_run_command(cmd, **kwargs)
+        return self._run_in_shell(cmd, timeout=timeout, shell=shell)
+
+    def _run_in_shell(self, cmd: object, *, timeout=None, shell=None) -> str:
+        command = self._conversation_turn_deps.scalar_to_str(cmd, "")
+        if not command.strip():
+            return "Command error: command is empty."
+        # "ssh host" with nothing to run there cannot work without a terminal; what it means
+        # is "run my next commands on host".
+        login = shells_mod.parse_ssh_login(command)
+        if login is not None:
+            return self._connect_shell(login)
+        res, sh, notes = self.shells.run(command, timeout=timeout, shell=shell or "")
+        return shells_mod.format_result(res, sh, notes)
+
+    def _connect_shell(self, ssh_args: list, name: str = "") -> str:
+        sh, err = self.shells.connect(ssh_args, name)
+        if sh is None:
+            host = shells_mod.ssh_host_of(ssh_args)
+            return (
+                f"Command error: could not connect to {host}: {err}. "
+                "Only key-based logins work here (no password or passphrase prompt, and the host "
+                "must already be known: connect once by hand in a terminal first)."
+            )
+        return (
+            f"Connected to {sh.host}; the shell there is in {sh.cwd or '?'}. Commands now run on "
+            f"{sh.host} until you run exit. read_file and the other file tools still work on this "
+            f"computer, not on {sh.host}; use shell commands for files there."
+        )
 
     def _session_write_file(self, path: object, content: object) -> str:
         return tool_builtins.write_file(self._resolve_session_path(path), content)
@@ -417,6 +482,7 @@ class AgentSession:
         self.skills_map = copy.deepcopy(sm) if isinstance(sm, dict) else sm
         self.session_cwd = parent.session_cwd
         self._rebind_session_fs_tools()
+        # Shells are not shared: the fork starts its own, in the same directory.
         self.repl_last_user_query = parent.repl_last_user_query
         self.repl_last_assistant_answer = parent.repl_last_assistant_answer
         self._repl_extensions_loaded = copy.deepcopy(parent._repl_extensions_loaded)
@@ -427,6 +493,11 @@ class AgentSession:
         self.python_delegate_line = getattr(parent, "python_delegate_line", None)
         self.python_enqueue_line = getattr(parent, "python_enqueue_line", None)
         self.python_host_command = getattr(parent, "python_host_command", None)
+
+    def _cmd_shell(self, s: str) -> SessionLineResult:
+        from agentlib.shell_commands import cmd_shell
+
+        return SessionLineResult(output=cmd_shell(self, s))
 
     def _cmd_cd(self, s: str) -> SessionLineResult:
         """Change this session's working directory for ``run_command`` / ``!`` / tool runs."""
@@ -441,6 +512,15 @@ class AgentSession:
         raw = shlex.join(toks[1:]).strip()
         if not raw:
             sink_print_compat("Usage: /cd <dir>")
+            return SessionLineResult()
+        host = self.shells.remote_host() if self._shells_in_use() else ""
+        if host:
+            # The current shell is on another computer: the directory is one over there.
+            res = self.shells.cd(raw)
+            if res.exit_code == 0:
+                sink_print_compat(f"Working directory on {host}: {res.cwd}")
+            else:
+                sink_print_compat(f"/cd: {(res.stderr or res.error or 'failed').strip()}")
             return SessionLineResult()
         # Relative segments are resolved against this session's cwd, not the process cwd.
         base = (self.session_cwd or os.path.abspath(os.getcwd())).strip()

@@ -1,0 +1,94 @@
+---
+title: Shell sessions
+description: Commands run in a shell that stays open, so cd and variables last between turns, on this computer or over ssh.
+---
+
+# Shell sessions
+
+Commands run in a shell that stays open for the whole session. A `cd`, an `export`, or an activated virtualenv is still in effect for the next command, whether the next command comes in the same turn or ten turns later.
+
+```text
+> open a shell and go to services/billing
+> list the files
+> run the tests
+```
+
+The model does this with the same `run_command` tool as before; there is nothing to enable. Commands you type yourself with `! COMMAND` go to the same shell, so you and the model see the same directory and variables.
+
+---
+
+## What stays, and what follows
+
+- **Directory, variables, functions, an activated virtualenv** stay until the shell ends.
+- **File tools follow the shell.** After `cd src`, a relative path in `read_file`, `edit_file` or `grep` is looked up in `src`.
+- **`/cd DIR`** still works and moves the shell too. It is the direct way to set the directory without asking the model.
+- **Background jobs** (`npm run dev &`) return at once and keep running. Their later output shows up with the next command.
+
+Each result ends with the exit code, as before. When a command changed the directory, the result adds a line such as `Now in /path/to/src`.
+
+### Limits
+
+- **No terminal.** A program that asks for input (a password, an editor, a `[y/N]` question) gets none and fails at once; it does not hang. Pass `-y` or the equivalent.
+- **A timeout stops the command, not the shell.** The default is 60 seconds and `timeout` raises it to at most 600. If a command ignores the interrupt, the shell is closed and the result says that the state from before is gone.
+- **`exit` ends the shell.** The next command starts a new one in the session's directory.
+- The shell is `bash` started without your profile files, with the environment the agent was started in.
+
+---
+
+## Another computer, over ssh
+
+Tell the model to connect, or do it yourself:
+
+```text
+> ssh to deploy@staging and check how much disk is free
+```
+
+```text
+/shell ssh deploy@staging
+```
+
+When the model runs a bare `ssh HOST` (no command after the host), a shell is opened on that host and becomes the current one. Commands then run there, with `cd` and variables lasting as they do locally, until `exit`.
+
+- **Keys only.** The login must work without a prompt: a key in your ssh agent or `~/.ssh/config`. A password or passphrase prompt fails at once with ssh's message.
+- **The host must be known.** A host you have never connected to is refused. Connect once by hand in a terminal to accept its key.
+- **File tools stay on this computer.** `read_file`, `edit_file` and the others do not reach the host. Every result from a remote shell says so, and the model is told to use shell commands (`cat`, `sed`) for files there.
+- **`/cd DIR`** changes the directory on the host while a remote shell is current.
+- **A timeout closes the connection.** A command cannot be interrupted over the link, so the shell is dropped and commands run on this computer again. The command may still be running on the host.
+- `ssh HOST COMMAND` (with something to run) is an ordinary one-off command and opens nothing.
+
+Every result from a remote shell names the host it ran on.
+
+---
+
+## More than one shell
+
+A session has a current shell and can hold others by name, up to eight.
+
+| Command | What it does |
+|---|---|
+| `/shell` | List the open shells; `*` marks the current one. |
+| `/shell ssh [NAME=]HOST` | Open a shell on another computer and make it current. ssh options may come first: `/shell ssh -p 2222 me@host`. |
+| `/shell new NAME` | Open another shell on this computer and make it current. |
+| `/shell use NAME` | Make an open shell the current one. `local` is the main shell on this computer. |
+| `/shell close [NAME]` | Close a shell (default: the current one). |
+| `/shell restart` | Close the current shell and start it clean. |
+
+The model can also keep a second shell without switching, by passing a `shell` name on one `run_command` call (for example a `server` shell beside the main one). Only the current shell moves the session's directory.
+
+In `agent_tui`, each lane has its own shells. A `/fork` starts with a fresh shell in the parent's directory; it does not share the parent's variables.
+
+---
+
+## Turning it off
+
+```text
+/set shell_persistent off
+```
+
+Each command then runs in a new shell of its own, as it did before: `cd` and variables do not carry over, and `/cd` is the only way to change the directory.
+
+## See also
+
+- [Core tools](core-tools.md) (`run_command`)
+- [REPL session & context](repl-session.md) (`/cd`)
+- [Browser tools](browser.md), the other tool that stays open between turns

@@ -78,3 +78,5 @@ class ConversationTurnDeps:
         "session_command error: not available (no AgentSession bound)"
     )
     session_cwd: Optional[str] = None
+    # The directory as it is now: a cd in the session's shell moves it in the middle of a turn.
+    get_session_cwd: Optional[Callable[[], str]] = None

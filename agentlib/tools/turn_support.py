@@ -310,9 +310,20 @@ def apply_session_cwd_plugin_params(params: dict, base: str, scalar_to_str_fn: C
     return p
 
 
+def deps_session_cwd(deps: Any) -> Optional[str]:
+    """The session's directory now (``get_session_cwd`` when the session provides it)."""
+    fn = getattr(deps, "get_session_cwd", None)
+    if callable(fn):
+        try:
+            return fn()
+        except Exception:
+            pass
+    return getattr(deps, "session_cwd", None)
+
+
 def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
-    """Rewrite filesystem-related tool parameters relative to ``deps.session_cwd`` when set."""
-    raw_base = getattr(deps, "session_cwd", None)
+    """Rewrite filesystem-related tool parameters relative to the session's directory."""
+    raw_base = deps_session_cwd(deps)
     if not raw_base or not str(raw_base).strip():
         return params
     base = os.path.abspath(os.path.expanduser(str(raw_base).strip()))
@@ -357,12 +368,14 @@ def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
     return p
 
 
-def run_command_with_session_cwd(deps: Any, cmd: str, *, timeout: object = None) -> str:
-    """Invoke ``deps.run_command`` with subprocess cwd when ``deps.session_cwd`` is set."""
+def run_command_with_session_cwd(deps: Any, cmd: str, *, timeout: object = None, shell: object = None) -> str:
+    """Invoke ``deps.run_command`` in the session's directory (and in the shell named, if any)."""
     kwargs: dict = {}
     if timeout is not None:
         kwargs["timeout"] = timeout
-    raw_base = getattr(deps, "session_cwd", None)
+    if shell is not None and str(shell).strip():
+        kwargs["shell"] = str(shell).strip()
+    raw_base = deps_session_cwd(deps)
     if raw_base and str(raw_base).strip():
         kwargs["cwd"] = os.path.abspath(os.path.expanduser(str(raw_base).strip()))
     return deps.run_command(cmd, **kwargs)

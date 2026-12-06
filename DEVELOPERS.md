@@ -68,6 +68,10 @@ A skill reaches the model in one of two places. The skill **in use** for the ses
 
 Code lives in **`agentlib/skills/`**: `loader.load_skills`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The command is `agentlib/skill_commands.py`; the session runs a request in `AgentSession._run_with_selected_skill`.
 
+### Shells
+
+`agentlib/shells.py` (user guide: [docs/shell.md](docs/shell.md)). Each session owns a `ShellSet`; `run_command` and `!` run in its current `Shell`, a `bash` (or `ssh -T host`) driven over pipes. A command is sent as one `eval '<quoted>' </dev/null` followed by a marker line on stdout and stderr; the stdout marker carries the exit code and `$PWD`. The `eval` is what keeps a syntax error or an unclosed quote from swallowing the marker. A local shell runs in its own process group so a timeout can send it SIGINT and keep it. The session's directory follows the current local shell (`AgentSession._set_session_cwd`), and because that can happen in the middle of a turn, tool code reads the directory through `turn_support.deps_session_cwd(deps)`, never `deps.session_cwd` directly. The session falls back to the plain one-shot runner when `shell_persistent` is off or when a host or test has replaced `run_command`.
+
 ### Browser toolset
 
 `tools/web.py` (user guide: [docs/browser.md](docs/browser.md)). A script run inside the page (`_WALK_JS`) turns it into a list of text runs and numbered elements; the numbers are written onto the elements as a `data-agent-ref` attribute and never reused. Rendering, paging, `find` and the after-action diff are pure functions over that list (`render_view`, `diff_items`) and are tested without a browser. All Playwright calls run on one worker thread (`_on_browser_thread`), because Playwright's sync API is bound to the thread that started it and each TUI lane runs turns on its own. Settings reach the plugin through `agentlib/tools/browser_config.py`. A plugin tool marked `"repeatable": True` is exempt from the turn loop's duplicate-call guard. The test site is `evals/browser_site.py`.

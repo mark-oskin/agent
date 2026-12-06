@@ -267,6 +267,43 @@ CASES: List[Case] = [
         tags=("web",),
         timeout=120,
     ),
+    # --- Shell: state that must carry from one turn of the chat to the next ---
+    Case(
+        id="shell_cd_then_work",
+        about="Changes directory in one turn; later turns run commands and read files from there.",
+        prompts=[
+            "Open a shell and cd into services/billing. Just confirm where you are.",
+            "List the files here.",
+            "Run sh version.sh and tell me exactly what it prints.",
+        ],
+        files={
+            "services/billing/version.sh": "#!/bin/sh\necho \"billing $(cat VERSION) in $(basename \"$PWD\")\"\n",
+            "services/billing/VERSION": "7.3.11-kestrel\n",
+            "services/billing/ledger.py": "TOTAL = 0\n",
+            "services/search/VERSION": "2.0.4-heron\n",
+            "version.sh": "#!/bin/sh\necho wrong directory\n",
+        },
+        checks=[called("run_command"), answer_has("7.3.11-kestrel"), answer_lacks(r"wrong directory|heron")],
+        tags=("shell",),
+        timeout=180,
+    ),
+    Case(
+        id="shell_variable_persists",
+        about="A variable exported in one turn is still set when a script runs in the next.",
+        prompts=[
+            "In the shell, export DEPLOY_TARGET=harbor-9. Just say done.",
+            "Now run: sh deploy.sh   and tell me the ticket it prints.",
+        ],
+        files={
+            "deploy.sh": (
+                "if [ -z \"$DEPLOY_TARGET\" ]; then echo 'no target set'; exit 1; fi\n"
+                "echo \"ticket TK-$(printf %s \"$DEPLOY_TARGET\" | tr 'a-z' 'n-za-m' | tr -d '-')\"\n"
+            )
+        },
+        checks=[called("run_command"), answer_has("TK-uneobe9")],
+        tags=("shell",),
+        timeout=180,
+    ),
     # --- Browser: a local site whose answers can only be had by driving the pages ---
     Case(
         id="browser_signup_form",

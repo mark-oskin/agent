@@ -131,6 +131,13 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "minimum": 1,
                 "maximum": 600,
             },
+            "shell": {
+                "type": "string",
+                "description": (
+                    "Leave this out. Only to keep a second shell open beside the main one: a name "
+                    "for it, such as 'server'."
+                ),
+            },
         },
         "required": ["command"],
         "additionalProperties": False,

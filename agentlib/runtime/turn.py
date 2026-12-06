@@ -655,10 +655,10 @@ def run_agent_conversation_turn(
             params = turn_support.apply_session_cwd_tool_params(tool, params, deps)
             fp = deps.tool_params_fingerprint(tool, params)
             orig_fp = fp
-            # Tools whose result depends on state the call itself changes (a browser page) are
-            # never "the same call again".
+            # Tools whose result depends on state the call itself changes (a browser page, the
+            # shell's directory, a test run after an edit) are never "the same call again".
             dedupe_ok = tool not in (
-                "read_file", "grep", "find_files", "task_list", "ask_user"
+                "read_file", "grep", "find_files", "task_list", "ask_user", "run_command"
             ) and not plugin_tool_is_repeatable(tool)
             skipped_duplicate = bool(dedupe_ok and fp in seen_tool_fingerprints)
             # Tools that may be repeated (a file can change between reads) are still stopped
@@ -775,7 +775,7 @@ def run_agent_conversation_turn(
                                 )
                             else:
                                 result = turn_support.run_command_with_session_cwd(
-                                    deps, cmd, timeout=params.get("timeout")
+                                    deps, cmd, timeout=params.get("timeout"), shell=params.get("shell")
                                 )
                         elif tool == "use_git":
                             result = deps.use_git(params)
@@ -908,7 +908,7 @@ def run_agent_conversation_turn(
                                 )
                             else:
                                 result = turn_support.run_command_with_session_cwd(
-                                    deps, cmd, timeout=params.get("timeout")
+                                    deps, cmd, timeout=params.get("timeout"), shell=params.get("shell")
                                 )
                         elif tool == "call_python":
                             result = deps.call_python(params.get("code"), params.get("globals"))

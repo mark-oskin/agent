@@ -532,6 +532,14 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             handler=lambda s, ln: s._cmd_repl_extensions(ln),
         ),
         S(
+            "/shell",
+            match="first_token",
+            priority=50,
+            help_line="  /shell [ssh HOST | new NAME | use NAME | close [NAME] | restart]",
+            help_order=111,
+            handler=lambda s, ln: s._cmd_shell(ln),
+        ),
+        S(
             "/cd",
             aliases=("/chdir",),
             match="first_token",

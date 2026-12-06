@@ -12,7 +12,7 @@ These commands affect **where tools run** and how the **transcript** is stored o
 ## Working directory: `/cd` · `/chdir`
 
 - **Usage:** `/cd <dir>` (path tokens after the command are joined; relative segments resolve against the **session** cwd, not the process cwd).
-- **Effect:** Updates `session_cwd` for **`run_command`**, **`!` shell escapes**, and filesystem-related tools that honor the session workspace.
+- **Effect:** Updates `session_cwd` for **`run_command`**, **`!` shell escapes**, and filesystem-related tools that honor the session workspace. The session's shell moves there too, and a `cd` run in that shell moves the session directory the same way; see [Shell sessions](shell.md). While a remote shell is current, `/cd` changes the directory on that host.
 - On success, the REPL prints the new working directory.
 
 ---

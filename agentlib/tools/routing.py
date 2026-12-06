@@ -84,7 +84,8 @@ CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
     "fetch_page": "Fetch one or more web pages by URL and return their text.",
     "run_command": (
         "Run a shell command on the user's computer. "
-        "Returns its output and exit code (0 means success)."
+        "Returns its output and exit code (0 means success). "
+        "The shell stays open: cd and environment variables last for the next command."
     ),
     "use_git": "Run a git operation (status, log, diff, add, commit, push, pull or branch) in a repository.",
     "write_file": (

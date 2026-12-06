@@ -143,6 +143,7 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/help` | Command list (many topics use **`<topic> help`**, e.g. **`/set help`**, **`/while help`**) — see **[docs/help-repl.md](docs/help-repl.md)** |
 | `/load` · `/unload` · `/extensions` | Load optional REPL extensions from a `.py` file (`register_repl`), list loaded paths, or unload all — see **[docs/repl-extensions.md](docs/repl-extensions.md)** |
 | `/cd` · `/chdir` | Set the session working directory (tools, `run_command`, `!`) — see **[docs/repl-session.md](docs/repl-session.md)** |
+| `/shell` | The shells the session keeps open: list, `ssh HOST`, `new`, `use`, `close`, `restart` — see **[docs/shell.md](docs/shell.md)** |
 | `/context …` · `/load_context` · `/save_context` | Load/save transcript JSON; **`/context start_log`** enables per-turn auto-save to a file — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/source FILE` | Run each non-empty line of a UTF-8 file as a REPL line (batch setup) — **[docs/repl-session.md](docs/repl-session.md)** |
 | `/quit` | Exit |
@@ -216,7 +217,7 @@ These are always defined by the agent; you can **disable** ones you do not want 
 |----|------|
 | `search_web` | Web search (DuckDuckGo HTML); can also fetch excerpts from the top result pages |
 | `fetch_page` | Fetch a URL and return its text; long pages are cut to the parts that match what you are looking for |
-| `run_command` | Run a shell command (reports the exit code) |
+| `run_command` | Run a shell command (reports the exit code). The shell stays open, so `cd` and variables last between commands, locally or over ssh: **[docs/shell.md](docs/shell.md)** |
 | `use_git` | Vetted `git` operations |
 | `write_file` | Create or overwrite a file |
 | `read_file` | Read a file, in parts when it is long |

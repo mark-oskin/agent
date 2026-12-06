@@ -111,7 +111,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--model", action="append", help="Ollama model tag (repeatable). Default: the one in ~/.agent.json")
     ap.add_argument("--mode", default="native", choices=("native", "json", "both"), help="tool-call transport")
     ap.add_argument("--case", action="append", help="case id or glob (repeatable), e.g. 'web_*'")
-    ap.add_argument("--tag", action="append", help="only cases with this tag (basic, files, code, web, browser)")
+    ap.add_argument("--tag", action="append", help="only cases with this tag (basic, files, code, web, shell, browser)")
     ap.add_argument("-n", "--repeat", type=int, default=1, help="runs per case (default 1)")
     ap.add_argument("--baseline", help="an earlier results file to compare against")
     ap.add_argument("--keep", action="store_true", help="keep each run's work directory for inspection")

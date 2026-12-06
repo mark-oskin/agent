@@ -19,7 +19,7 @@ description: Built-in tool ids always available to the model; disable per sessio
 |----|------|
 | `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). With `fetch_top_n` (1–10) the result also includes the text of the top result pages, cut to the parts that match the query. |
 | `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`) and return the page text. Optional `find` says what you are looking for; when omitted, the user's question is used. See [Web page text](#web-page-text). |
-| `run_command` | Run a shell command (`command`, optional `timeout` in seconds: default 60, max 600). The result ends with `Exit code: N`. |
+| `run_command` | Run a shell command (`command`, optional `timeout` in seconds: default 60, max 600). The result ends with `Exit code: N`. The shell stays open between commands; see [Shell sessions](shell.md). |
 | `use_git` | Vetted git operations (`op`, paths, message, remote, branch, …). |
 | `write_file` | Write or overwrite a file (`path`, `content`). Parent folders are created; empty content is allowed. |
 | `read_file` | Read a text file (`path`, optional `offset`, `limit`). A file that fits is returned exactly as stored. A long file comes back in parts (1000 lines by default, fewer if the model's context is small) ending with a note such as `[Showing lines 1-1000 of 2500. To read more, call read_file with offset=1001.]`. A negative `offset` counts from the end (`-20` = last 20 lines). |
