@@ -8,6 +8,23 @@ from agentlib.repl.io import read_repl_lines_until_balanced_triple_double_quotes
 from agentlib.session import AgentSession
 
 
+def print_line_result(res: dict) -> None:
+    """Print what one executed line produced, the way the REPL shows it."""
+    out = res.get("output") or ""
+    if out:
+        print(out)
+    pref = res.get("prefill_prompt")
+    if isinstance(pref, str) and pref.strip():
+        print(pref)
+    if res.get("type") == "turn":
+        from agentlib.sink import print_turn_final_answer
+
+        ans = res.get("answer")
+        if isinstance(ans, str) and ans.strip():
+            print_turn_final_answer(ans)
+        print()  # blank line between the turn and the next prompt
+
+
 def run_interactive_repl_loop(
     session: AgentSession,
     *,
@@ -50,18 +67,6 @@ def run_interactive_repl_loop(
             continue
         if res.get("quit"):
             break
-        out = res.get("output") or ""
-        if out:
-            print(out)
-        pref = res.get("prefill_prompt")
-        if isinstance(pref, str) and pref.strip():
-            print(pref)
-        if res.get("type") == "turn":
-            from agentlib.sink import print_turn_final_answer
-
-            ans = res.get("answer")
-            if isinstance(ans, str) and ans.strip():
-                print_turn_final_answer(ans)
-            print()  # blank line between the turn and the next prompt
+        print_line_result(res)
 
     flush_repl_history()

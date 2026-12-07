@@ -84,7 +84,7 @@ import threading
 import time
 import traceback
 from pathlib import Path
-from typing import Callable, Dict, List, Optional, Set, Tuple
+from typing import Any, Callable, Dict, List, Optional, Set, Tuple
 
 from agentlib.llm.gen_rate import GenRateTracker, estimate_tokens_from_text
 from agentlib.tui_widgets import (
@@ -591,6 +591,12 @@ class AgentTuiApp(App[None]):
             self._specs = [("Agent 1", "")]
         self._n = len(self._specs)
         self._busy_lanes: Set[int] = set()
+        # Agents stopped by the agent_stop / agent_end tools that wait to be removed once that
+        # is safe (id(session) -> the name they had), and the final answers of removed agents,
+        # so whoever started one can still read what it said.
+        self._stopping: List[Any] = []
+        self._stopping_names: Dict[int, str] = {}
+        self._ended_answers: Dict[str, str] = {}
         self._lane_turn_queues: Dict[int, List[str]] = {}
         self._active_lane = 0
         self._sessions: List = []
@@ -698,7 +704,7 @@ class AgentTuiApp(App[None]):
         self._apply_theme_choice()
         from agentlib import build_embedded_session
         from agentlib.llm.profile import LlmProfile
-        from tools import lanes as lanes_tools
+        from tools import agents as agents_tools
 
         self.title = "Agent TUI"
         self.sub_title = ""
@@ -710,11 +716,8 @@ class AgentTuiApp(App[None]):
         ol = self.query_one("#agent_list", OptionList)
         ol.highlighted = 0
 
-        # Wire the lanes plugin tool (agent_send) to the TUI host bridges.
-        lanes_tools.set_lanes_host(
-            enqueue_line=self._python_enqueue_bridge,
-            delegate_line=self._python_delegate_bridge,
-        )
+        # The agent_* tools (tools/agents.py) start, message and stop the lanes through this app.
+        agents_tools.set_agents_host(self)
         for i, (label, model_part) in enumerate(self._specs):
             prof = LlmProfile(backend="ollama", model=model_part) if model_part.strip() else None
             py_kw = dict(
@@ -742,9 +745,10 @@ class AgentTuiApp(App[None]):
                 )
             self._sessions.append(sess)
             sess.set_ask_user(lambda q, s=sess: self._ask_user_bridge(s, q))
-            # Enable cross-lane tool in TUI sessions (tool policy + prompt docs).
-            sess.enabled_toolsets.add("lanes")
-            sess.enabled_tools.add("agent_send")
+            sess.deliver_scheduled = lambda line, s=sess: self._deliver_scheduled(s, line)
+            # The agent_* tools are on in every TUI session (a fork inherits them).
+            sess.enabled_toolsets.add("agents")
+            sess.enabled_tools.update(t["id"] for t in agents_tools.TOOLSET["tools"])
             self._chat_live_buf[i] = ""
             self._chat_stream_open[i] = False
             self._lane_turn_seq[i] = 0
@@ -1059,9 +1063,13 @@ class AgentTuiApp(App[None]):
         parent_lane: int,
         *,
         switch_to_new: bool,
+        clean: bool = False,
     ) -> Optional[int]:
         """
         Create a lane or reuse an existing label. Returns lane index, or ``None`` on failure.
+
+        ``clean``: the new agent keeps the parent's settings, tools and directory but starts
+        with an empty conversation (the ``agent_start`` tool).
         """
         from agentlib import fork_embedded_session
 
@@ -1096,7 +1104,12 @@ class AgentTuiApp(App[None]):
         parent_sess = self._sessions[parent_lane]
         new_idx = self._n
         new_sess = fork_embedded_session(parent_sess, app=self._embed_app)
+        if clean:
+            new_sess.messages = []
+            new_sess.repl_last_user_query = None
+            new_sess.repl_last_assistant_answer = None
         new_sess.set_ask_user(lambda q, s=new_sess: self._ask_user_bridge(s, q))
+        new_sess.deliver_scheduled = lambda line, s=new_sess: self._deliver_scheduled(s, line)
         new_sess.python_fork_agent = lambda name, cmds=None, li=new_idx: self._fork_lane_hook(
             li, name, cmds, background=False
         )
@@ -1125,11 +1138,13 @@ class AgentTuiApp(App[None]):
             )
             parent_note = f"[dim]Fork → [bold]{escape(nm)}[/bold][/dim]\n"
         else:
+            how = "started clean by" if clean else "background fork from"
             hint = (
-                f"[bold]{escape(nm)}[/bold] — [dim]background fork from lane {parent_lane + 1}[/dim]\n"
+                f"[bold]{escape(nm)}[/bold] — [dim]{how} lane {parent_lane + 1}[/dim]\n"
                 f"[dim]Ctrl+S agents · /fork · /fork_background …[/dim]"
             )
-            parent_note = f"[dim]Fork (background) → [bold]{escape(nm)}[/bold][/dim]\n"
+            what = "Started agent" if clean else "Fork (background)"
+            parent_note = f"[dim]{what} → [bold]{escape(nm)}[/bold][/dim]\n"
         chat.write(Text.from_markup(hint))
         self._chat_logs[parent_lane].write(Text.from_markup(parent_note))
 
@@ -1545,6 +1560,249 @@ class AgentTuiApp(App[None]):
         text = v.strip() if isinstance(v, str) and v.strip() else hint
         return {"ok": True, "text": text}
 
+    def _deliver_scheduled(self, sess, line: str) -> None:
+        """A scheduled line is due for ``sess``: run it in its lane, behind anything it is doing."""
+
+        def ui() -> None:
+            k = self._lane_of_session(sess)
+            if k is None or sess in self._stopping:
+                return
+            if k in self._busy_lanes:
+                self._lane_turn_queues.setdefault(k, []).append(line)
+            else:
+                self._run_line(k, line)
+
+        self.call_from_thread(ui)
+
+    # --- Host side of the agent_* tools (tools/agents.py). Called from lane worker threads. ---
+
+    MAX_AGENTS = 1024
+    _STOPPING_SUFFIX = " (stopping)"
+
+    def _lane_of_session(self, sess) -> Optional[int]:
+        for i, s in enumerate(self._sessions):
+            if s is sess:
+                return i
+        return None
+
+    def _on_ui(self, fn: Callable[[], dict]) -> dict:
+        """Run ``fn`` on the UI thread and return its result (or an error dict)."""
+        box: List[dict] = []
+        try:
+            self._run_on_ui_thread(lambda: box.append(fn()))
+        except Exception as e:
+            return {"ok": False, "error": f"{type(e).__name__}: {e}"}
+        return box[0] if box else {"ok": False, "error": "no result"}
+
+    def agents_name_of(self, caller) -> str:
+        k = self._lane_of_session(caller)
+        return self._lane_labels[k] if k is not None and k < len(self._lane_labels) else ""
+
+    def _agents_find(self, caller, name: str) -> dict:
+        """Resolve another agent by name: ``{"ok", "lane", "name", "session"}`` or an error."""
+        key = (name or "").casefold().strip()
+        matches = [i for i, lab in enumerate(self._lane_labels) if lab.casefold().strip() == key]
+        if not matches:
+            return {"ok": False, "error": "unknown"}
+        if len(matches) > 1:
+            return {"ok": False, "error": f'More than one agent is named "{name}".'}
+        k = matches[0]
+        if self._sessions[k] is caller:
+            return {"ok": False, "error": "self"}
+        return {"ok": True, "lane": k, "name": self._lane_labels[k], "session": self._sessions[k]}
+
+    def agents_resolve(self, caller, name: str) -> dict:
+        res = self._on_ui(lambda: self._agents_find(caller, name))
+        return {k: v for k, v in res.items() if k != "session"}
+
+    def agents_list(self, caller) -> List[dict]:
+        def ui() -> dict:
+            rows = []
+            for i, lab in enumerate(self._lane_labels):
+                sess = self._sessions[i]
+                if sess in self._stopping:
+                    continue
+                last = sess.repl_last_assistant_answer
+                rows.append(
+                    {
+                        "name": lab,
+                        "you": sess is caller,
+                        "busy": i in self._busy_lanes or bool(self._lane_turn_queues.get(i)),
+                        "last": last if isinstance(last, str) else "",
+                    }
+                )
+            return {"ok": True, "rows": rows}
+
+        return self._on_ui(ui).get("rows") or []
+
+    def agents_start(self, caller, name: str, *, copy: bool) -> dict:
+        nm = " ".join((name or "").split())[:40]
+
+        def ui() -> dict:
+            if not nm or nm.casefold() == "self" or nm.endswith(self._STOPPING_SUFFIX):
+                return {"ok": False, "error": "give the new agent a short name of its own."}
+            if self._lanes_matching_name(nm):
+                return {
+                    "ok": False,
+                    "error": f'an agent named "{nm}" already exists. agent_ask sends it a message.',
+                }
+            if self._n >= self.MAX_AGENTS:
+                return {
+                    "ok": False,
+                    "error": f"{self._n} agents are open already, which is the limit. Stop one with agent_stop first.",
+                }
+            parent = self._lane_of_session(caller)
+            if parent is None:
+                parent = self._active_lane
+            k = self._fork_new_lane(nm, [], parent, switch_to_new=False, clean=not copy)
+            if k is None:
+                return {"ok": False, "error": f'could not start "{nm}".'}
+            self._ended_answers.pop(nm.casefold(), None)
+            return {"ok": True, "name": nm}
+
+        return self._on_ui(ui)
+
+    def agents_tell(self, caller, name: str, message: str) -> dict:
+
+        def ui() -> dict:
+            found = self._agents_find(caller, name)
+            if not found.get("ok"):
+                return found
+            res = self._enqueue_turn_for_lane(found["name"], message.strip())
+            if not res.get("ok"):
+                return {"ok": False, "error": str(res.get("error") or "could not send")}
+            return {"ok": True, "name": found["name"], "queued": bool(res.get("queued"))}
+
+        return self._on_ui(ui)
+
+    def agents_ask(self, caller, name: str, message: str, timeout_s: float) -> dict:
+        found = self.agents_resolve(caller, name)
+        if not found.get("ok"):
+            return found
+        box: List[dict] = []
+
+        def worker() -> None:
+            try:
+                box.append(self._python_delegate_bridge(found["name"], message.strip()))
+            except BaseException as e:
+                box.append({"type": "error", "output": f"{type(e).__name__}: {e}"})
+
+        th = threading.Thread(target=worker, name="agent-ask", daemon=True)
+        th.start()
+        th.join(timeout_s)
+        if th.is_alive():
+            return {"ok": True, "timeout": True, "name": found["name"]}
+        res = box[0] if box else {}
+        if res.get("type") == "error":
+            return {"ok": False, "error": str(res.get("output") or "the agent failed")}
+        answer = res.get("output")
+        if res.get("type") == "turn":
+            # The reply alone: the bridge's "answer" also carries the progress lines of the turn.
+            k = self._lanes_matching_name(found["name"])
+            last = self._sessions[k[0]].repl_last_assistant_answer if len(k) == 1 else None
+            answer = last if isinstance(last, str) and last.strip() else res.get("answer")
+        return {"ok": True, "name": found["name"], "answer": answer if isinstance(answer, str) else ""}
+
+    def agents_wait(self, caller, name: str, timeout_s: float) -> dict:
+        def find() -> dict:
+            found = self._agents_find(caller, name)
+            if found.get("ok") or found.get("error") != "unknown":
+                return found
+            # An agent that is closing, or has closed: its last answer can still be read.
+            key = (name or "").casefold().strip()
+            for sess in self._stopping:
+                if self._stopping_names.get(id(sess), "").casefold() == key and sess is not caller:
+                    return {"ok": True, "name": self._stopping_names[id(sess)], "session": sess}
+            if key in self._ended_answers:
+                return {"ok": True, "name": name.strip(), "ended": True, "answer": self._ended_answers[key]}
+            return found
+
+        found = self._on_ui(find)
+        if not found.get("ok") or found.get("ended"):
+            return found
+        sess = found["session"]
+        deadline = time.monotonic() + timeout_s
+        busy = True
+        while True:
+            k = self._lane_of_session(sess)
+            if k is None:
+                last = sess.repl_last_assistant_answer
+                return {"ok": True, "name": found["name"], "ended": True, "answer": last if isinstance(last, str) else ""}
+            busy = k in self._busy_lanes or bool(self._lane_turn_queues.get(k))
+            if not busy or time.monotonic() >= deadline:
+                break
+            time.sleep(0.1)
+        last = sess.repl_last_assistant_answer
+        out = {"ok": True, "name": found["name"], "busy": busy, "answer": last if isinstance(last, str) else ""}
+        if not busy and sess in self._stopping:
+            out["ended"] = True  # closed; only its pane is still waiting to be removed
+        return out
+
+    def agents_stop(self, caller, name: str) -> dict:
+        def ui() -> dict:
+            found = self._agents_find(caller, name)
+            if not found.get("ok"):
+                return found
+            k, sess, label = found["lane"], found["session"], found["name"]
+            was_busy = k in self._busy_lanes
+            self._lane_turn_queues.pop(k, None)
+            if was_busy:
+                th = self._lane_worker_threads.get(k)
+                if th is not None:
+                    _inject_keyboard_interrupt(th)
+            self._mark_stopping(k)
+            self._reap_stopped()
+            return {"ok": True, "name": label, "was_busy": was_busy}
+
+        return self._on_ui(ui)
+
+    def _mark_stopping(self, k: int) -> None:
+        """Out of the way at once: the name is free again and the tools no longer list it."""
+        sess, label = self._sessions[k], self._lane_labels[k]
+        self._stopping.append(sess)
+        self._stopping_names[id(sess)] = label
+        self._lane_labels[k] = label + self._STOPPING_SUFFIX
+        self._refresh_sidebar_lane(k)
+
+    def agents_end(self, caller) -> dict:
+        """The calling agent closes itself: its pane goes when the reply it is writing is done."""
+
+        def ui() -> dict:
+            k = self._lane_of_session(caller)
+            if k is None or caller in self._stopping:
+                return {"ok": False, "error": "this agent is already closing."}
+            if self._n - len(self._stopping) <= 1:
+                return {"ok": False, "error": "you are the only agent, so there is nothing to hand back to. Just answer."}
+            label = self._lane_labels[k]
+            self._lane_turn_queues.pop(k, None)
+            self._mark_stopping(k)
+            return {"ok": True, "name": label}
+
+        return self._on_ui(ui)
+
+    def _reap_stopped(self) -> None:
+        """Remove stopped agents whose lane is idle. UI thread only.
+
+        Removing a lane moves the last lane into its place, and a turn running in that last
+        lane holds its old position, so the removal waits until the last lane is idle too.
+        """
+        progress = True
+        while progress and self._stopping:
+            progress = False
+            for sess in list(self._stopping):
+                k = self._lane_of_session(sess)
+                if k is None:
+                    self._stopping.remove(sess)
+                    continue
+                last = self._n - 1
+                if k in self._busy_lanes or self._n <= 1:
+                    continue
+                if k != last and last in self._busy_lanes:
+                    continue
+                self._kill_lane_at(k)
+                progress = True
+                break
+
     def _sync_lane_visual_from(self, src: int, dst: int) -> None:
         """Copy transcript/UI state from lane ``src`` onto widgets at lane ``dst``."""
         schat = self._chat_logs[src]
@@ -1582,6 +1840,22 @@ class AgentTuiApp(App[None]):
 
     def _kill_lane_at(self, k: int) -> None:
         """Remove lane index ``k``; compact indices by swapping last lane into ``k`` when needed."""
+        victim = self._sessions[k]
+        if victim in self._stopping:
+            self._stopping.remove(victim)
+        was_called = self._stopping_names.pop(id(victim), None) or self._lane_labels[k]
+        last_said = victim.repl_last_assistant_answer
+        self._ended_answers.pop(was_called.casefold(), None)
+        self._ended_answers[was_called.casefold()] = last_said if isinstance(last_said, str) else ""
+        while len(self._ended_answers) > 256:
+            self._ended_answers.pop(next(iter(self._ended_answers)))
+        try:
+            victim.shells.close_all()  # its shells (and any ssh connection) go with it
+        except Exception:
+            pass
+        from agentlib.scheduler import SCHEDULER
+
+        SCHEDULER.cancel_session(victim)
         last = self._n - 1
         prev_active = self._active_lane
         ol = self.query_one("#agent_list", OptionList)
@@ -2139,6 +2413,9 @@ class AgentTuiApp(App[None]):
             self._busy_lanes.discard(lane)
             if lane == self._active_lane:
                 self._refresh_header_gen_rate(lane)
+            if self._stopping:
+                # After this handler: its caller still uses the lane index.
+                self.call_later(self._reap_stopped)
         self._refresh_sidebar_lane(lane)
         self._sync_prompt_enabled()
 

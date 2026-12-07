@@ -68,6 +68,14 @@ A skill reaches the model in one of two places. The skill **in use** for the ses
 
 Code lives in **`agentlib/skills/`**: `loader.load_skills`, `selection.match_skill_detail` (trigger match) and `selection.ml_select_skill_id` (`/skill auto`), `planner.skill_plan_steps` (workflow planning). The command is `agentlib/skill_commands.py`; the session runs a request in `AgentSession._run_with_selected_skill`.
 
+### Scheduler
+
+`agentlib/scheduler.py` (user guide: [docs/schedule.md](docs/schedule.md)). One process-wide `SCHEDULER` holds the jobs of every session (by weak reference) and fires them from one timer thread. A due job is handed to `session.deliver_scheduled(line)`: the default runs the line on a thread and prints it like the REPL does; `agent_tui` replaces it to run the line in the agent's lane. `AgentSession.execute_line` holds a re-entrant per-session lock, so a scheduled line and a typed line never run at once, and on the way out it calls `SCHEDULER.line_finished`, which is how a repeating job knows its last run is over. Tests drive a `Scheduler(clock, threaded=False)` with `tick()`.
+
+### Helper agents
+
+`tools/agents.py` (user guide: [docs/agents.md](docs/agents.md)) holds the eight `agent_*` tools: argument checking and wording only. The work is done by the host installed with `set_agents_host`, which is `AgentTuiApp` (`agents_start`, `agents_ask`, `agents_tell`, `agents_wait`, `agents_list`, `agents_stop`, `agents_end`). A tool handler learns which session called it from `agentlib/session_context.py` (`current_session()`, set by `AgentSession.execute_line`). `agent_stop` does not remove a lane directly: `_kill_lane_at` moves the last lane into the freed slot, and a turn running in that last lane holds its old index, so the stopped agent is hidden at once and `_reap_stopped` removes it when both lanes are idle.
+
 ### Shells
 
 `agentlib/shells.py` (user guide: [docs/shell.md](docs/shell.md)). Each session owns a `ShellSet`; `run_command` and `!` run in its current `Shell`, a `bash` (or `ssh -T host`) driven over pipes. A command is sent as one `eval '<quoted>' </dev/null` followed by a marker line on stdout and stderr; the stdout marker carries the exit code and `$PWD`. The `eval` is what keeps a syntax error or an unclosed quote from swallowing the marker. A local shell runs in its own process group so a timeout can send it SIGINT and keep it. The session's directory follows the current local shell (`AgentSession._set_session_cwd`), and because that can happen in the middle of a turn, tool code reads the directory through `turn_support.deps_session_cwd(deps)`, never `deps.session_cwd` directly. The session falls back to the plain one-shot runner when `shell_persistent` is off or when a host or test has replaced `run_command`.

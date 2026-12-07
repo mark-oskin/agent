@@ -33,7 +33,8 @@ Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `trigg
 | `queue` | `list_add`, `list_remove`, `list_peek`, `list_length`, `list_clear`, `list_names` — see [Queue toolset and `/queue`](queue.md). |
 | `browser` | Drive web pages: `browser_open`, `browser_click`, `browser_fill`, `browser_select`, `browser_view`, `browser_read`, `browser_press`, `browser_back`, `browser_close`. The model sees a page as text with numbered elements and acts by number. Chromium, WebKit or Brave. See [Browser tools](browser.md). |
 | `applescript` | `run_applescript` — runs AppleScript via `osascript` (timeouts, optional script echo, temp file mode for better error locations). **macOS only; side effects.** |
-| `lanes` | `agent_send` — in **agent_tui**, send one REPL line to an **existing** lane (optional `wait` / `timeout_ms`). **Creating** a lane: `session_command` with `/fork NAME` or `/fork_background NAME`, not `agent_send`. List lanes: `session_command` with `/list`. |
+| `schedule` | `schedule_add`, `schedule_list`, `schedule_cancel`: the agent asks to be given a command later, once at a time or at an interval. See [Scheduler](schedule.md). |
+| `agents` | In **agent_tui**: `agent_start`, `agent_fork`, `agent_ask`, `agent_tell`, `agent_read`, `agent_list`, `agent_stop`. Start helper agents, give them work, read their answers and stop them. On by default there. See [Helper agents](agents.md). |
 
 ---
 

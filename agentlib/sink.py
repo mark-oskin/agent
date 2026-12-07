@@ -193,7 +193,7 @@ def sink_emit(ev: dict) -> None:
 
 def sink_delegate_capture_append(ev: dict, buf: list[str]) -> None:
     """
-    Append sink event text so delegated ``execute_line`` can return it in ``output`` (e.g. ``agent_send`` wait=true).
+    Append sink event text so delegated ``execute_line`` can return it in ``output`` (e.g. the ``agent_ask`` tool).
 
     Skips reply and reasoning events (assistant turns expose ``answer`` on the result dict).
     """

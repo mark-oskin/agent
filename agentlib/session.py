@@ -244,6 +244,11 @@ class AgentSession:
         # Shells that stay open between commands (see agentlib/shells.py). A host that
         # supplied its own command runner keeps it.
         self._host_run_command = self._conversation_turn_deps.run_command
+        import threading as _threading
+
+        self._line_lock = _threading.RLock()
+        # How a scheduled line reaches this session (agentlib/scheduler.py). Hosts replace it.
+        self.deliver_scheduled: Callable[[str], None] = self._deliver_scheduled_default
         self.shells = ShellSet(lambda: self.session_cwd, self._set_session_cwd)
         self._conversation_turn_deps = replace(
             self._conversation_turn_deps,
@@ -494,6 +499,11 @@ class AgentSession:
         self.python_delegate_line = getattr(parent, "python_delegate_line", None)
         self.python_enqueue_line = getattr(parent, "python_enqueue_line", None)
         self.python_host_command = getattr(parent, "python_host_command", None)
+
+    def _cmd_schedule(self, s: str) -> SessionLineResult:
+        from agentlib.schedule_commands import cmd_schedule
+
+        return SessionLineResult(output=cmd_schedule(self, s))
 
     def _cmd_shell(self, s: str) -> SessionLineResult:
         from agentlib.shell_commands import cmd_shell
@@ -1176,6 +1186,38 @@ class AgentSession:
         return self._emit_repl_command_text(msg)
 
     def execute_line(self, line: str, *, emit: Optional[Callable[[dict], None]] = None) -> dict:
+        """Execute one REPL line (see :meth:`_execute_line`), as the current session of this thread."""
+        from agentlib.session_context import session_scope
+
+        # One line at a time per session: a scheduled line (another thread) waits for the line
+        # being run, and the other way round. Re-entrant: a line may run another on its thread.
+        with self._line_lock:
+            try:
+                with session_scope(self):
+                    return self._execute_line(line, emit=emit)
+            finally:
+                from agentlib.scheduler import SCHEDULER
+
+                SCHEDULER.line_finished(self, line)
+
+    def _deliver_scheduled_default(self, line: str) -> None:
+        """Run a scheduled line when no host took the job over: on a thread, printed like any line."""
+        import threading
+
+        def work() -> None:
+            from agentlib.repl.loop import print_line_result
+
+            print(f"\n[scheduled] {line}", flush=True)
+            try:
+                res = self.execute_line(line)
+            except BaseException as e:
+                print(f"[scheduled] failed: {type(e).__name__}: {e}", flush=True)
+                return
+            print_line_result({k: v for k, v in res.items() if k != "quit"})
+
+        threading.Thread(target=work, name="agent-scheduled-line", daemon=True).start()
+
+    def _execute_line(self, line: str, *, emit: Optional[Callable[[dict], None]] = None) -> dict:
         """
         Execute one REPL line.
 
@@ -1975,7 +2017,7 @@ class AgentSession:
         return SessionLineResult()
 
     def _cmd_fork(self, s: str) -> SessionLineResult:
-        """`/fork` — same as TUI entry handler; required for agent_send / delegate paths."""
+        """`/fork` — same as TUI entry handler; required for delegate paths."""
         from agentlib.tui_parse import parse_fork_command
 
         hook = self.python_fork_agent
@@ -2008,7 +2050,7 @@ class AgentSession:
         return SessionLineResult(output=out)
 
     def _cmd_fork_background(self, s: str) -> SessionLineResult:
-        """`/fork_background` — same as TUI entry handler; required for agent_send / delegate paths."""
+        """`/fork_background` — same as TUI entry handler; required for delegate paths."""
         from agentlib.tui_parse import parse_fork_background_command
 
         hook = self.python_fork_background_agent

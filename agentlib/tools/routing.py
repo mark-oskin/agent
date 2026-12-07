@@ -136,7 +136,6 @@ CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use it for questions about this session: /show model (model in use), /show models "
         "(models available), /show (settings changed from default), /show NAME (one setting, e.g. /show thinking), /tools (tools and whether each is on), /help. "
         "Change a setting with /set NAME VALUE, e.g. /set thinking high or /set streaming off. "
-        "In the multi-agent TUI, /fork NAME creates a new agent lane and /list shows the lanes. "
         "It cannot run /quit, /while or /skill run."
     ),
 }

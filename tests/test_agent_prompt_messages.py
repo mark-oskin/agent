@@ -39,7 +39,7 @@ def test_native_system_message_has_no_json_protocol_and_no_tool_list():
     assert system.startswith(prompts.NATIVE_SYSTEM_INSTRUCTIONS)
     assert "JSON" not in system and _JSON_SHAPE not in system and '"action"' not in system
     # Tools are described by the native schemas only; nothing names them in the prompt.
-    for tid in ("search_web", "grep", "use_git", "session_command", "agent_send", "browser_"):
+    for tid in ("search_web", "grep", "use_git", "session_command", "agent_ask", "browser_"):
         assert tid not in system
     assert "2026-05-18" in system
     assert "Working directory: /work/proj" in system

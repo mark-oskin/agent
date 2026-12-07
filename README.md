@@ -143,6 +143,7 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/help` | Command list (many topics use **`<topic> help`**, e.g. **`/set help`**, **`/while help`**) — see **[docs/help-repl.md](docs/help-repl.md)** |
 | `/load` · `/unload` · `/extensions` | Load optional REPL extensions from a `.py` file (`register_repl`), list loaded paths, or unload all — see **[docs/repl-extensions.md](docs/repl-extensions.md)** |
 | `/cd` · `/chdir` | Set the session working directory (tools, `run_command`, `!`) — see **[docs/repl-session.md](docs/repl-session.md)** |
+| `/schedule` | Run a line later: `in 10m LINE`, `at 15:30 LINE`, `every 5m LINE`, `cancel NAME` — see **[docs/schedule.md](docs/schedule.md)** |
 | `/shell` | The shells the session keeps open: list, `ssh HOST`, `new`, `use`, `close`, `restart` — see **[docs/shell.md](docs/shell.md)** |
 | `/context …` · `/load_context` · `/save_context` | Load/save transcript JSON; **`/context start_log`** enables per-turn auto-save to a file — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/source FILE` | Run each non-empty line of a UTF-8 file as a REPL line (batch setup) — **[docs/repl-session.md](docs/repl-session.md)** |
@@ -260,7 +261,8 @@ Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `
 | `desktop` | e.g. `open_url` — macOS `open` in the default browser |
 | `browser` | Drive web pages: fill in forms, click, choose from dropdowns, log in. Works with Chromium, WebKit or Brave. Install **`uv sync --extra browser`**; see **[docs/browser.md](docs/browser.md)** |
 | `applescript` | `run_applescript` (macOS `osascript`) — see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
-| `lanes` | `agent_send` for **agent_tui** cross-lane lines — see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
+| `schedule` | Have a command run later, once at a time or at an interval (`schedule_add`, `schedule_list`, `schedule_cancel`) — see **[docs/schedule.md](docs/schedule.md)** |
+| `agents` | In **agent_tui**, start helper agents, give them work, read their answers and stop them (`agent_start`, `agent_ask`, …) — see **[docs/agents.md](docs/agents.md)** |
 | `queue` | Named in-memory FIFO lists for the model (`list_add`, …) — see **[docs/queue.md](docs/queue.md)** and optional **`/queue`** REPL extension |
 
 ## Skills

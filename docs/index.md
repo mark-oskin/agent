@@ -18,6 +18,8 @@ These pages complement [README.md](../README.md) with deeper, website-style guid
 | [Code extension (`/code`)](code-extension.md) | `/load extensions/code.py`: make a change, run the tests, fix failures until they pass |
 | [`/while` loop](while-repl.md) | Model-judged condition loop, `--max`, comma-separated body prompts |
 | [Extension settings](extension-settings.md) | Settings that extensions add (e.g. `code_pipeline.fix_attempts_max`) and how an extension declares them |
+| [Scheduler](schedule.md) | An agent asks to be given a command later, once at a time or at an interval; `/schedule` |
+| [Helper agents](agents.md) | In `agent_tui`, a model starts other agents, gives them work, reads their answers and stops them |
 | [Shell sessions](shell.md) | Commands run in a shell that stays open: `cd` and variables last between turns; ssh to another computer; `/shell` |
 | [Browser tools](browser.md) | The model drives web pages: forms, buttons, dropdowns, logins; Chromium, WebKit or Brave |
 | [Settings (`/set`, `/show`)](settings-repl.md) | The settings commands: `/set`, `/show`, `/reset`, `/save`, `/lock`, `/tools`, `/prompt` |

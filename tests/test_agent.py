@@ -188,7 +188,7 @@ def test_parse_content_promoted_to_answer():
 
 
 def test_execute_line_fork_invokes_hook(monkeypatch):
-    """`/fork` must work via execute_line (e.g. agent_send), not only when the TUI intercepts typing."""
+    """`/fork` must work via execute_line (e.g. session_command), not only when the TUI intercepts typing."""
     _, session = build_test_session(monkeypatch)
     calls = []
 

@@ -1,4 +1,4 @@
-"""Lane label matching (fork dedupe uses the same rules as agent_send routing)."""
+"""Lane label matching (fork dedupe uses the same rules as the agent tools)."""
 
 
 def lanes_matching_name(labels: list[str], name: str) -> list[int]:

@@ -532,6 +532,14 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             handler=lambda s, ln: s._cmd_repl_extensions(ln),
         ),
         S(
+            "/schedule",
+            match="first_token",
+            priority=50,
+            help_line="  /schedule [in 10m LINE | at 15:30 LINE | every 5m LINE | cancel NAME]",
+            help_order=112,
+            handler=lambda s, ln: s._cmd_schedule(ln),
+        ),
+        S(
             "/shell",
             match="first_token",
             priority=50,
