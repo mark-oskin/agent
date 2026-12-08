@@ -92,9 +92,10 @@ def test_context_window_detection_and_tool_budget(monkeypatch):
     assert ollama_context_info_from_show({}) == (0, 0)
 
     app = build_test_app(monkeypatch)
-    # Model supports more than the cap: ask Ollama for the cap and budget against it.
-    monkeypatch.setattr(app, "detect_ollama_model_context", lambda m: (262144, 0))
-    assert app.context_window(None) == (app.AUTO_CONTEXT_TOKENS_CAP, app.AUTO_CONTEXT_TOKENS_CAP)
+    # With no setting, a model gets the whole window it has, whatever its size.
+    for size in (262144, 1_048_576, 4_000_000):
+        monkeypatch.setattr(app, "detect_ollama_model_context", lambda m, n=size: (n, 0))
+        assert app.context_window(None) == (size, size)
     # Small model: use what it has.
     monkeypatch.setattr(app, "detect_ollama_model_context", lambda m: (4096, 0))
     assert app.context_window(None) == (4096, 4096)

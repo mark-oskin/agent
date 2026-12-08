@@ -2275,6 +2275,28 @@ class AgentTuiApp(App[None]):
         if lane == self._active_lane:
             self._refresh_header_gen_rate(lane)
 
+    @staticmethod
+    def _short_tokens(n: int) -> str:
+        if n < 1000:
+            return str(n)
+        if n < 100_000:
+            return f"{n / 1000:.1f}k"
+        if n < 1_000_000:
+            return f"{n / 1000:.0f}k"
+        return f"{n / 1_000_000:.2f}M".replace(".00M", "M")
+
+    def _context_usage_text(self, lane: int) -> str:
+        """How full the agent's context window is: ``context 12.4k / 262k (5%)``. ``~`` marks an estimate."""
+        try:
+            used, window, measured = self._sessions[lane].context_usage()
+        except Exception:
+            return ""
+        mark = "" if measured else "~"
+        if not window:
+            return f"context {mark}{self._short_tokens(used)}" if used else ""
+        pct = min(999, round(100 * used / window))
+        return f"context {mark}{self._short_tokens(used)} / {self._short_tokens(window)} ({pct}%)"
+
     def _header_status_icon(self, lane: int, *, measuring: bool = False) -> str:
         """Status dot + optional tok/s for the header (matches sidebar icons)."""
         busy = lane in self._busy_lanes
@@ -2292,11 +2314,10 @@ class AgentTuiApp(App[None]):
     def _refresh_header_gen_rate(self, lane: Optional[int] = None, *, measuring: bool = False) -> None:
         """Show active-lane status (●/○) and tok/s in the header icon slot."""
         ln = self._active_lane if lane is None else lane
-        if ln == self._active_lane:
-            self.title = "Agent TUI"
-            self.sub_title = ""
         if ln != self._active_lane:
             return
+        self.title = "Agent TUI"
+        self.sub_title = self._context_usage_text(ln)
         try:
             header = self.query_one("#app_header", Header)
             header_icon = header.query_one(HeaderIcon)

@@ -100,7 +100,7 @@ Run `./agent.py --help` for the full text.
 
 ## Multi-agent Textual UI (`agent_tui.py`)
 
-Multiple agent **lanes** in one terminal: borderless layout, input at the bottom, expandable **thinking** panel, and a **Ctrl+S** sidebar (hidden by default) to switch lanes. The header shows **idle/busy** status and live **tok/s** while generating.
+Multiple agent **lanes** in one terminal: borderless layout, input at the bottom, expandable **thinking** panel, and a **Ctrl+S** sidebar (hidden by default) to switch lanes. The header shows **idle/busy** status and live **tok/s** while generating. It also shows how full the current agent's context window is, e.g. `context 12.4k / 32.8k (38%)`: tokens used as the model last reported them, then the window size. A `~` marks an estimate (before the first reply, or after `/clear` or `/compact`).
 
 **Requires** the Textual stack (not installed by default):
 

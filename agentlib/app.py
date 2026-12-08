@@ -179,9 +179,6 @@ class AgentApp:
 
     # --- context window ---
 
-    #: Largest window the agent asks Ollama for when nothing is configured. Models often
-    #: support far more, but memory use grows with the window.
-    AUTO_CONTEXT_TOKENS_CAP = 32768
     #: Window assumed (and requested) when the model's limit cannot be read.
     FALLBACK_CONTEXT_TOKENS = 8192
 
@@ -209,8 +206,8 @@ class AgentApp:
 
         Order: ``agent.context_tokens``; hosted → ``agent.hosted_context_tokens``; then for
         Ollama: ``num_ctx`` in the profile's request options, ``agent.ollama_context_tokens``,
-        the Modelfile's ``num_ctx``, and finally the model's own limit capped at
-        :attr:`AUTO_CONTEXT_TOKENS_CAP`.
+        the Modelfile's ``num_ctx``, and finally the model's own limit, whatever its size
+        (memory use grows with the window; ``agent.ollama_context_tokens`` asks for less).
         """
         explicit = self.settings_get_int(("agent", "context_tokens"), 0)
         if profile is not None and getattr(profile, "backend", "") == "hosted":
@@ -232,8 +229,7 @@ class AgentApp:
         if modelfile > 0:
             return modelfile, None
         if model_max > 0:
-            n = min(model_max, self.AUTO_CONTEXT_TOKENS_CAP)
-            return n, n
+            return model_max, model_max
         return self.FALLBACK_CONTEXT_TOKENS, self.FALLBACK_CONTEXT_TOKENS
 
     def tool_output_budget(self, profile=None) -> int:
@@ -565,6 +561,38 @@ class AgentApp:
     def _set_last_ollama_usage(self, usage: Optional[dict]) -> None:
         self._last_ollama_usage = usage
 
+    def _note_conversation_usage(self, usage: Optional[dict], profile) -> None:
+        """Usage of a conversation request (not a summary or routing call): also remembered on
+        the session it belongs to, as how full its context window is."""
+        self._last_ollama_usage = usage
+        if not isinstance(usage, dict) or not isinstance(usage.get("prompt_eval_count"), int):
+            return
+        from agentlib.session_context import current_session
+
+        sess = current_session()
+        if sess is None:
+            return
+        try:
+            sess._context_usage_note = {
+                "used": int(usage["prompt_eval_count"]) + int(usage.get("eval_count") or 0),
+                "window": int(self.context_window(profile)[0]),
+                "messages": None,  # set when the line ends (AgentSession.execute_line)
+            }
+        except Exception:
+            pass
+
+    def context_window_if_known(self, profile=None) -> Optional[int]:
+        """The context window when it can be told without asking Ollama (safe on a UI thread)."""
+        hosted = profile is not None and getattr(profile, "backend", "") == "hosted"
+        if not hosted and self.settings_get_int(("agent", "context_tokens"), 0) <= 0:
+            ro = getattr(profile, "request_options", None) or {}
+            if not ro.get("num_ctx") and self.settings_get_int(("agent", "ollama_context_tokens"), 0) <= 0:
+                model = effective_ollama_model_from_profile(profile, self.ollama_model())
+                key = (self.ollama_base_url(), (model or "").strip())
+                if key not in self.__dict__.get("_ollama_context_cache", {}):
+                    return None
+        return int(self.context_window(profile)[0])
+
     # --- LLM calls (overridable in tests by monkeypatching these methods) ---
 
     def _stream_user_visible_enabled(self) -> bool:
@@ -621,7 +649,7 @@ class AgentApp:
             ),
             verbose_emit_final_agent_readable=lambda _txt: None,
             format_ollama_usage_line=llm_usage.format_ollama_usage_line,
-            set_last_ollama_usage=self._set_last_ollama_usage,
+            set_last_ollama_usage=lambda usage, _p=prof: self._note_conversation_usage(usage, _p),
             call_hosted_agent_chat_impl=call_hosted_agent_chat,
             merge_hosted_stream_chunks=self.merge_hosted_stream_chunks,
             ollama_tool_call_mode=self.ollama_tool_call_mode(),

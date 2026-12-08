@@ -500,6 +500,30 @@ class AgentSession:
         self.python_enqueue_line = getattr(parent, "python_enqueue_line", None)
         self.python_host_command = getattr(parent, "python_host_command", None)
 
+    def context_usage(self) -> tuple:
+        """``(tokens used, window size or None, measured)`` for this conversation.
+
+        ``measured`` is true when the count is what the model reported for its last reply. It
+        is an estimate before the first reply, on backends that report nothing, and after the
+        conversation was shortened (/clear, /compact, a loaded context).
+        """
+        from agentlib.context.compaction import approx_message_tokens
+
+        note = getattr(self, "_context_usage_note", None)
+        app = getattr(self, "_host_app", None)
+        window = None
+        try:
+            window = app.context_window_if_known(self.primary_profile) if app is not None else None
+        except Exception:
+            window = None
+        if isinstance(note, dict):
+            window = window or note.get("window")
+            pinned = note.get("messages")
+            if pinned is None or len(self.messages) >= int(pinned) > 0:
+                return int(note["used"]), window, True
+        est = getattr(app, "_chars_per_token_estimator", None)
+        return (approx_message_tokens(self.messages, estimator=est) if self.messages else 0), window, False
+
     def _cmd_session(self, s: str) -> SessionLineResult:
         from agentlib.session_commands import cmd_session
 
@@ -1203,6 +1227,10 @@ class AgentSession:
             finally:
                 from agentlib.scheduler import SCHEDULER
 
+                note = getattr(self, "_context_usage_note", None)
+                if isinstance(note, dict) and note.get("messages") is None:
+                    # The measurement stands for the conversation as this line left it.
+                    note["messages"] = len(self.messages)
                 SCHEDULER.line_finished(self, line)
 
     def _deliver_scheduled_default(self, line: str) -> None:
