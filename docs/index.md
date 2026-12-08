@@ -22,6 +22,7 @@ These pages complement [README.md](../README.md) with deeper, website-style guid
 | [Saving and restoring a session](session-save.md) | `/session save` and `/session load`: every open agent, the schedule and the settings |
 | [Helper agents](agents.md) | In `agent_tui`, a model starts other agents, gives them work, reads their answers and stops them |
 | [Shell sessions](shell.md) | Commands run in a shell that stays open: `cd` and variables last between turns; ssh to another computer; `/shell` |
+| [Sandbox](sandbox.md) | `--sandbox` on macOS: the agent and everything it runs can change files only in the project directory; the network stays open |
 | [Browser tools](browser.md) | The model drives web pages: forms, buttons, dropdowns, logins; Chromium, WebKit or Brave |
 | [Settings (`/set`, `/show`)](settings-repl.md) | The settings commands: `/set`, `/show`, `/reset`, `/save`, `/lock`, `/tools`, `/prompt` |
 | [Skills (`/skill`)](skills.md) | Named instructions for a kind of work: use one for a session or a single request, and write your own |

@@ -112,6 +112,8 @@ uv run --extra tui python agent_tui.py --agent Planner:llama3.2:latest --agent C
 
 **`--config PATH`** uses PATH as the settings file instead of `~/.agent.json`, as it does for `agent`. **`--resume`** starts from the session the `auto_save` setting last saved (see **[docs/session-save.md](docs/session-save.md)**).
 
+**`--sandbox`** (macOS, both programs) limits what the agent can change to the directory it was started in and its subdirectories: see **[docs/sandbox.md](docs/sandbox.md)**.
+
 Repeat **`--agent LABEL` or `--agent LABEL:MODEL`** for more lanes. Omit **`:MODEL`** to use your default primary model from prefs.
 
 The TUI takes its colours from your terminal's colour scheme (it asks the terminal at startup). Use **`--theme NAME`** for a fixed Textual theme instead, for example **`--theme textual-dark`** or **`--theme nord`**.

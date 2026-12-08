@@ -38,6 +38,10 @@ def run_interactive_repl_loop(
 ) -> None:
     install_readline()
     print("Interactive mode. Type /help for commands.")
+    from agentlib import sandbox
+
+    if sandbox.active():
+        print(sandbox.status_line())
     while True:
         try:
             block = read_repl_lines_until_balanced_triple_double_quotes(

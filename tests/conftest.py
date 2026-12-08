@@ -12,6 +12,13 @@ import pytest
 
 
 @pytest.fixture(autouse=True)
+def _tests_behave_as_if_not_sandboxed(monkeypatch):
+    """The suite can be run inside ``--sandbox``; what it asserts must not depend on that."""
+    monkeypatch.delenv("AGENT_SANDBOX", raising=False)
+    monkeypatch.delenv("AGENT_SANDBOX_ROOT", raising=False)
+
+
+@pytest.fixture(autouse=True)
 def _isolate_os_clipboard(request, monkeypatch):
     """Never let a test read or write the developer's real OS clipboard.
 

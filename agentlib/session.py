@@ -358,7 +358,12 @@ class AgentSession:
         if login is not None:
             return self._connect_shell(login)
         res, sh, notes = self.shells.run(command, timeout=timeout, shell=shell or "")
-        return shells_mod.format_result(res, sh, notes)
+        text = shells_mod.format_result(res, sh, notes)
+        if not sh.remote:
+            from agentlib import sandbox
+
+            text = sandbox.note_for(text)
+        return text
 
     def _connect_shell(self, ssh_args: list, name: str = "", *, managed: bool = False) -> str:
         sh, err = self.shells.connect(ssh_args, name, managed=managed)
@@ -622,7 +627,9 @@ class AgentSession:
         except Exception:
             host = ""
         if not host or not isinstance(result, str):
-            return result
+            from agentlib import sandbox
+
+            return sandbox.note_for(result)
         if re.match(r"^[A-Za-z][A-Za-z ]{0,30}error:", result):
             return (
                 f"{result}\n(The file tools work on this computer. The shell is connected to {host}: "

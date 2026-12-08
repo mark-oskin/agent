@@ -82,6 +82,8 @@ Automatic summarising of older messages is controlled by five settings:
 | Setting | Default | Meaning |
 |---|---|---|
 | `auto_save` | off | Save the whole session after every turn and on quit; see [Saving and restoring a session](session-save.md). |
+| `sandbox` | off | Start inside the macOS sandbox, as `--sandbox` does; takes effect at the next start. See [Sandbox](sandbox.md). |
+| `sandbox_write_paths` | `[]` | Extra directories the sandbox lets the agent change |
 | `context_manager` | on | Summarise older messages when the conversation nears the context window. |
 | `context_tokens` | 0 | Context window size in tokens; 0 detects it from the model. |
 | `context_trigger` | 0.75 | Fraction of the window at which summarising starts. |

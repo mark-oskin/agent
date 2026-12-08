@@ -2435,6 +2435,10 @@ class AgentTuiApp(App[None]):
             host = ""
         if host:
             bits.append(f"shell on {host}")
+        from agentlib import sandbox
+
+        if sandbox.active():
+            bits.append("sandbox")
         self.sub_title = " · ".join(b for b in bits if b)
         try:
             header = self.query_one("#app_header", Header)
@@ -2849,6 +2853,20 @@ def main(argv: Optional[list[str]] = None) -> int:
         action="store_true",
         help="Start from the session that the auto_save setting last saved (same as /session load autosave).",
     )
+    p.add_argument(
+        "--sandbox",
+        action="store_true",
+        help="Run inside a macOS sandbox: files can be changed only in this directory and in "
+        "temporary directories. The network stays open. (Also: /set sandbox on.)",
+    )
+    p.add_argument("--no-sandbox", action="store_true", help="Do not use the sandbox even if the sandbox setting is on.")
+    p.add_argument(
+        "--sandbox-allow",
+        action="append",
+        default=[],
+        metavar="DIR",
+        help="With the sandbox: one more directory the agent may change (repeatable).",
+    )
     args = p.parse_args(argv)
     if args.config is not None:
         if not str(args.config).strip():
@@ -2856,6 +2874,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         from agentlib.prefs import set_agent_prefs_path_override
 
         set_agent_prefs_path_override(args.config)  # before any session reads its settings
+    from agentlib.app import _enter_sandbox_if_wanted
+
+    flags = (["--sandbox"] if args.sandbox else []) + (["--no-sandbox"] if args.no_sandbox else [])
+    for extra_dir in args.sandbox_allow:
+        flags += ["--sandbox-allow", extra_dir]
+    _enter_sandbox_if_wanted(
+        flags, real_cli=argv is None, history_path=os.path.join(os.path.expanduser("~"), ".agent_repl_history")
+    )
     colors = {}
     if args.theme == "terminal":
         from agentlib.terminal_colors import query_terminal_colors

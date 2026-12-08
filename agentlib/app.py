@@ -88,6 +88,37 @@ _MCP_LOCK = threading.RLock()
 _MCP_TICKET_LOCK = threading.Lock()
 
 
+def _enter_sandbox_if_wanted(argv: list, *, real_cli: bool, history_path: str = "") -> list:
+    """Handle ``--sandbox`` / ``--no-sandbox`` / ``--sandbox-allow``; returns the other arguments.
+
+    When the sandbox is wanted and this is the real command line, the program starts itself
+    again inside it and this call does not return.
+    """
+    from agentlib import prefs as _prefs
+    from agentlib import sandbox
+
+    rest, choice, extra = sandbox.pop_flags(list(argv))
+    setting_on, saved_extra = False, []
+    try:
+        group = (_prefs.load_agent_prefs() or {}).get("agent") or {}
+        setting_on = bool(group.get("sandbox"))
+        saved_extra = [str(p) for p in (group.get("sandbox_write_paths") or [])]
+    except Exception:
+        pass
+    message = sandbox.enter_if_wanted(
+        choice,
+        setting_on=setting_on,
+        program_argv=[sys.executable, *sys.argv],
+        prefs_path=_prefs.agent_prefs_path(),
+        extra=saved_extra + extra,
+        history_path=history_path,
+        may_exec=real_cli,
+    )
+    if message:
+        print(message, file=sys.stderr)
+    return rest
+
+
 def _repl_prompt(session) -> str:
     """``> ``, or ``[host] > `` while the session's shell is on another computer."""
     try:
@@ -1086,6 +1117,9 @@ class AgentApp:
             "Common options:\n"
             "  -h, --help, -?           Show this help.\n"
             "  --config PATH            Use PATH as the prefs JSON file (instead of ~/.agent.json).\n"
+            "  --sandbox                macOS: files can be changed only in this directory and in temporary\n"
+            "                           directories; the network stays open. --no-sandbox overrides the setting.\n"
+            "  --sandbox-allow DIR      With the sandbox: one more directory that may be changed (repeatable).\n"
             "  --model NAME             Override the primary model (Ollama model tag or hosted model name).\n"
             "  --skill NAME             Start with this skill in use (default: the skill setting; off for none).\n"
             "  --verbose [0|1|2|3]      Verbosity (default comes from prefs). With no value sets 2.\n"
@@ -1574,6 +1608,7 @@ def main(argv: Optional[list[str]] = None, *, app: Optional["AgentApp"] = None) 
     app0 = app or get_default_app()
     argv0 = list(sys.argv[1:] if argv is None else argv)
     argv1 = parse_and_apply_cli_config_flag(argv0)
+    argv1 = _enter_sandbox_if_wanted(argv1, real_cli=argv is None and app is None, history_path=app0.repl_history_path())
     _raw_prefs, st = app0.load_session_defaults(connect_mcp=False)
     # MCP tool ids take part in --enable-tool / --list-tools, so connect before parsing —
     # but do not spawn MCP servers just to print --help.
