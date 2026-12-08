@@ -617,6 +617,8 @@ class AgentTuiApp(App[None]):
         # RichLog.lines index where the in-progress assistant block starts (one write() may add many lines).
         self._chat_stream_line_start: Dict[int, int] = {}
         self._chat_block_end: Dict[int, int] = {}
+        # lane -> index, among the writes a never-shown pane is holding, of its last reply block
+        self._chat_held_block: Dict[int, int] = {}
         # Monotonic per-lane turn id; stale workers must not finalize or reset a newer turn's stream.
         self._lane_turn_seq: Dict[int, int] = {}
         self._lane_gen_tok_s: Dict[int, float] = {}
@@ -2078,6 +2080,7 @@ class AgentTuiApp(App[None]):
                 seq[k] = seq[last]
         for d in (
             self._chat_live_buf, self._chat_stream_open, self._chat_stream_line_start, self._chat_block_end,
+            self._chat_held_block,
             self._lane_turn_seq, self._lane_gen_tok_s, self._lane_rate_tracker, self._lane_gen_rate_paint_at,
             self._thinking_buf, self._thinking_follow, self._prompt_hist_lines, self._prompt_hist_idx,
             self._lane_turn_queues,
@@ -2209,21 +2212,39 @@ class AgentTuiApp(App[None]):
     #   _chat_block_end          log length just after that block was committed
 
     def _chat_last_line_blank(self, lane: int) -> bool:
-        lines = self._chat_logs[lane].lines
+        chat = self._chat_logs[lane]
+        held = getattr(chat, "_deferred_renders", None)
+        if held:  # a pane not shown yet keeps its writes here, not in ``lines``
+            last = held[-1].content
+            return isinstance(last, Text) and not last.plain.strip()
+        lines = chat.lines
         return not lines or not lines[-1].text.strip()
+
+    @staticmethod
+    def _pane_can_rewrite(chat) -> bool:
+        """False for a pane that has never been on screen: the log holds its writes back until
+        it has a size, so nothing written to it can be taken out again."""
+        return bool(getattr(chat, "_size_known", True))
 
     def _chat_write_live_block(self, lane: int, text: str) -> None:
         """Show ``text`` as the reply being streamed (replacing what was streamed so far)."""
         chat = self._chat_logs[lane]
-        if self._chat_stream_open.get(lane):
+        if not self._chat_stream_open.get(lane):
+            self._chat_stream_line_start.pop(lane, None)
+            self._chat_block_end.pop(lane, None)
+            self._chat_held_block.pop(lane, None)
+            self._chat_stream_open[lane] = True
+        self._chat_live_buf[lane] = text
+        if not self._pane_can_rewrite(chat):
+            # Streaming chunk by chunk here would leave one block per chunk. The reply is
+            # written once, whole, when it is complete (_commit_chat_live_answer).
+            return
+        if lane in self._chat_stream_line_start:
             self._chat_truncate_live_block(lane)
         else:
             if not self._chat_last_line_blank(lane):
                 chat.write(Text(""))
             self._chat_stream_line_start[lane] = len(chat.lines)
-            self._chat_block_end.pop(lane, None)
-            self._chat_stream_open[lane] = True
-        self._chat_live_buf[lane] = text
         chat.write(
             Text.from_markup(f"[bold cyan]Assistant[/bold cyan]\n{escape(text)}"),
             scroll_end=True,
@@ -2235,12 +2256,24 @@ class AgentTuiApp(App[None]):
         if not self._chat_stream_open.get(lane):
             return
         chat = self._chat_logs[lane]
-        if not self._chat_live_buf.get(lane, "").strip():
+        text = self._chat_live_buf.get(lane, "")
+        if not text.strip():
             self._discard_chat_live_answer(lane)
             return
+        if lane not in self._chat_stream_line_start:
+            # Not written while it streamed (the pane was never on screen): write it now.
+            if not self._chat_last_line_blank(lane):
+                chat.write(Text(""))
+            held = getattr(chat, "_deferred_renders", None)
+            if not self._pane_can_rewrite(chat) and held is not None:
+                self._chat_held_block[lane] = len(held)
+            else:
+                self._chat_stream_line_start[lane] = len(chat.lines)
+            chat.write(Text.from_markup(f"[bold cyan]Assistant[/bold cyan]\n{escape(text)}"), scroll_end=True)
         chat.write(Text(""), scroll_end=True)
         self._chat_stream_open[lane] = False
-        self._chat_block_end[lane] = len(chat.lines)
+        if lane in self._chat_stream_line_start:
+            self._chat_block_end[lane] = len(chat.lines)
 
     def _discard_chat_live_answer(self, lane: int) -> None:
         """Drop the in-progress reply from the log (the model started over)."""
@@ -2254,6 +2287,7 @@ class AgentTuiApp(App[None]):
         self._chat_stream_open[lane] = False
         self._chat_stream_line_start.pop(lane, None)
         self._chat_block_end.pop(lane, None)
+        self._chat_held_block.pop(lane, None)
 
     def _chat_truncate_live_block(self, lane: int) -> None:
         """Remove the log lines of the current block."""
@@ -2277,10 +2311,17 @@ class AgentTuiApp(App[None]):
         if shown == body:
             self._reset_chat_live_answer(lane)
             return
+        held = getattr(chat, "_deferred_renders", None)
+        held_at = self._chat_held_block.get(lane)
         if start is not None and self._chat_block_end.get(lane) == len(chat.lines):
             # The streamed reply is still the newest thing in the log and the answer differs
             # from it: the answer takes its place.
             self._chat_truncate_live_block(lane)
+        elif held_at is not None and held is not None and len(held) == held_at + 2:
+            # The same, in a pane that has not been shown yet: its reply and the blank line
+            # after it are the last two writes still held back.
+            held.pop()
+            held.pop()
         elif not self._chat_last_line_blank(lane):
             chat.write(Text(""))
         chat.write(

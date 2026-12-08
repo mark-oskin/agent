@@ -253,3 +253,46 @@ def test_tui_config_flag_picks_the_settings_file(home, monkeypatch):
             agent_tui.main(["--config", ""])
     finally:
         prefs.set_agent_prefs_path_override(None)
+
+
+# --- a reply streamed into a pane that has never been on screen ---------------------------------
+
+
+def test_tui_streaming_into_a_never_shown_pane_leaves_one_reply(home, monkeypatch):
+    """A helper agent's pane: each streamed chunk used to stay behind as its own block."""
+    _stub_turns(monkeypatch)
+
+    def blocks(app, lane):
+        text = "\n".join(str(getattr(l, "text", l)) for l in app._chat_logs[lane].lines)
+        return text, text.count("Assistant")
+
+    async def body(app, pilot):
+        new = app._fork_new_lane("helper", [], 0, switch_to_new=False, clean=True)
+        await pilot.pause()
+        said = ""
+        for word in "I'll search for the current officials.".split():
+            said = (said + " " + word).strip()
+            app._chat_write_live_block(new, said)
+        app._commit_chat_live_answer(new)
+        # A second reply in the same turn, then a final answer that differs from it.
+        app._chat_write_live_block(new, "Draft")
+        app._chat_write_live_block(new, "Draft answer")
+        app._write_final_answer_block(new, "The final answer.")
+        app._show_lane(new)
+        await pilot.pause(0.2)
+        text, count = blocks(app, new)
+        assert count == 2, text
+        assert "I'll search for the current officials." in text and "The final answer." in text
+        assert "Draft" not in text and "I'll search\n" not in text
+
+        # A pane that is on screen still redraws the reply in place while it streams.
+        app._show_lane(0)
+        await pilot.pause(0.1)
+        for part in ("One", "One two", "One two three"):
+            app._chat_write_live_block(0, part)
+        app._commit_chat_live_answer(0)
+        await pilot.pause(0.1)
+        text, count = blocks(app, 0)
+        assert count == 1 and "One two three" in text
+
+    _tui_run(body, agents=["main"])
