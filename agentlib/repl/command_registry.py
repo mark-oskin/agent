@@ -542,6 +542,14 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             handler=lambda s, ln: s._cmd_session(ln),
         ),
         S(
+            "/history",
+            match="first_token",
+            priority=50,
+            help_line="  /history [N | search WORDS | read N [COUNT] | save FILE]   (the full conversation)",
+            help_order=114,
+            handler=lambda s, ln: s._cmd_history(ln),
+        ),
+        S(
             "/schedule",
             match="first_token",
             priority=50,

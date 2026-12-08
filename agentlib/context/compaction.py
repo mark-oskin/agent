@@ -93,13 +93,18 @@ def summarize_conversation_for_context(
     call_hosted_chat_plain: Callable,
     call_ollama_plaintext: Callable[[list, str], str],
     ollama_model: str,
+    max_words: int = 400,
 ) -> str:
     prompt = (
-        "Summarize the conversation so far to preserve long-term context for the assistant.\n"
-        "Keep: user goals, non-negotiable constraints, decisions made, file names/paths, commands run, "
-        "errors encountered, and next steps.\n"
-        "Omit: chit-chat, repeated content, raw tool output unless it contains critical facts.\n"
-        "Output plain text only (NOT JSON), max ~250-500 words.\n\n"
+        "Summarize the conversation so far so the assistant can carry on from the summary alone.\n"
+        "Keep, word for word: every specific value that was found or decided (numbers, names, "
+        "constants, versions, dates, file paths, URLs, commands and their outcomes), which tool or "
+        "file each came from, the user's goals and constraints, decisions made, errors met, and the "
+        "next steps.\n"
+        "Write the facts as a list, one per line, each complete on its own "
+        "(\"MAX_SHELLS is 8, in agentlib/shells.py\", not \"the value was found\").\n"
+        "Omit: chit-chat, repeated content, and raw tool output that holds no fact worth keeping.\n"
+        f"Output plain text only (NOT JSON), at most about {int(max_words)} words.\n\n"
         f"User's current request:\n{user_query}\n\n"
         "Conversation to summarize:\n"
         f"{text}\n"
@@ -113,19 +118,54 @@ def summarize_conversation_for_context(
     return call_ollama_plaintext(msgs, ollama_model)
 
 
+_SUMMARY_TOOL_RESULT_CHARS = 2000
+_SUMMARY_TOOL_ARG_CHARS = 300
+
+
+def summary_word_budget(tokens_to_summarise: int, window_tokens: int) -> int:
+    """How long a summary may be: more for more material, within what the window can spare.
+
+    A fixed few hundred words is fine for a short exchange and throws nearly everything away
+    when the material is a hundred thousand tokens.
+    """
+    by_material = max(250, int(tokens_to_summarise) // 20)
+    by_window = max(250, int(window_tokens) // 16)
+    return int(min(by_material, by_window, 4000))
+
+
 def format_messages_for_summary(messages: list) -> str:
+    """The conversation as text for the summariser: what was said, which tools were called
+    with what, and what they returned (long results cut in the middle)."""
     lines = []
     for m in messages:
         if not isinstance(m, dict):
             continue
         role = str(m.get("role") or "")
         content = m.get("content")
-        if not isinstance(content, str):
-            continue
-        content = content.strip()
-        if not content:
-            continue
-        lines.append(f"{role}:\n{content}\n")
+        content = content.strip() if isinstance(content, str) else ""
+        if role == "tool":
+            name = str(m.get("tool_name") or m.get("name") or "").strip()
+            role = f"tool result ({name})" if name else "tool result"
+            if len(content) > _SUMMARY_TOOL_RESULT_CHARS:
+                half = _SUMMARY_TOOL_RESULT_CHARS // 2
+                content = content[:half] + f"\n[... {len(content) - 2 * half} characters left out ...]\n" + content[-half:]
+        calls = []
+        for call in m.get("tool_calls") or []:
+            fn = call.get("function") if isinstance(call, dict) else None
+            if not isinstance(fn, dict):
+                continue
+            args = fn.get("arguments")
+            if isinstance(args, dict):
+                shown = ", ".join(
+                    f"{k}={(v[:_SUMMARY_TOOL_ARG_CHARS] + '…' if isinstance(v, str) and len(v) > _SUMMARY_TOOL_ARG_CHARS else v)!r}"
+                    for k, v in args.items()
+                )
+            else:
+                shown = str(args or "")[:_SUMMARY_TOOL_ARG_CHARS]
+            calls.append(f"called tool {fn.get('name')}({shown})")
+        body = "\n".join(x for x in (content, "\n".join(calls)) if x)
+        if body:
+            lines.append(f"{role}:\n{body}\n")
     return "\n".join(lines).strip()
 
 
@@ -221,7 +261,7 @@ def maybe_compact_context_window(
         text = text[: max_chars // 3] + _SHORTENED_NOTE.format(n=len(text) - max_chars) + text[-(2 * max_chars) // 3 :]
 
     summarizer = summarize_conversation_fn or summarize_conversation_for_context
-    summary = summarizer(
+    kwargs = dict(
         profile=primary_profile,
         user_query=user_query,
         text=text,
@@ -229,6 +269,11 @@ def maybe_compact_context_window(
         call_ollama_plaintext=call_ollama_plaintext,
         ollama_model=ollama_model,
     )
+    if summarize_conversation_fn is None:
+        kwargs["max_words"] = summary_word_budget(
+            approx_message_tokens(to_summarize, estimator=chars_per_token_estimator), limit
+        )
+    summary = summarizer(**kwargs)
     summary = cast(str, summary).strip()
     if not summary:
         return messages

@@ -53,6 +53,22 @@ Each agent keeps two things. The **history** is the full record: your messages, 
 
 On load, the context comes back exactly as it was saved, already summarised, so there is nothing to summarise again and no waiting. The pane in `agent_tui` is redrawn from the history, with a line marking where the context was shortened. `/clear` empties both.
 
+### Reading the history
+
+```text
+/history                 the last 10 entries, shortened
+/history 30              the last 30
+/history search WORDS    entries that contain the words, newest first
+/history read 12 3       entry 12 in full, and the two after it
+/history save talk.md    the whole conversation as Markdown
+```
+
+### The model can read it too
+
+A summary keeps the facts it can, but it is shorter than what it replaces and can drop a detail. The first time an agent's context is summarised, the `history` toolset is switched on for it, and the summary says so. From then on the model can call `history_search` to find an exact earlier value, name, path, command or result, and `history_read` to read the entries around a match in full. Tool calls and their results are part of the history, so what a tool returned an hour ago can be found again without running it.
+
+Summaries themselves are sized to the material: a few hundred words for a short exchange, up to about 4,000 for a very long one, written as a list of facts with their values.
+
 ## Loading
 
 `/session load` closes every open agent and opens the saved ones. In `agent_tui` the lane you type it in becomes the first saved agent, and each pane shows the end of its restored conversation. Work in progress in other agents is cancelled.
@@ -81,12 +97,12 @@ Off by default. Turn it on with:
 /save
 ```
 
-With it on, the session is saved after every finished turn and when you quit, to `~/.agent_sessions/autosave.json`. A save after a turn is cheap whatever the length of the conversation: the new history entries are appended to the agent's history file, and one small file of settings and pointers is rewritten. The summarised start of the context is written only when a summary is made. In `agent_tui` that is every agent; in the plain REPL it is the one conversation.
+With it on, the session is saved after every finished turn and when you quit. Each working directory has its own automatic save (`~/.agent_sessions/autosave-DIRECTORY-….json`), so two projects do not overwrite each other. If two copies of the program run in the same directory, the second one saves under the next name and leaves the first one's file alone. A save after a turn is cheap whatever the length of the conversation: the new history entries are appended to the agent's history file, and one small file of settings and pointers is rewritten. The summarised start of the context is written only when a summary is made. In `agent_tui` that is every agent; in the plain REPL it is the one conversation.
 
 To pick up where you left off:
 
 - `agent_tui --resume` starts from the automatic save.
-- `/session load autosave` does the same from inside either program.
+- `/session load autosave` does the same from inside either program. `autosave` here means the latest automatic save for the directory the program was started in.
 
 The first automatic save of a run keeps what the previous run left as `autosave-previous`, so starting something new does not destroy the last session. `/session load autosave-previous` brings it back.
 

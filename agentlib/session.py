@@ -539,8 +539,35 @@ class AgentSession:
         import time as _time
 
         self.history.append({"role": "note", "content": self.COMPACTED_NOTE, "time": _time.time()})
+        self._offer_history_tools()
         self._history_mark = len(self.messages)
         self._context_base_is_now()
+
+    HISTORY_HINT = (
+        "\n\n(This summary may leave out details. The full earlier conversation is kept: use the "
+        "history_search tool to find an exact earlier value, name, path, command or result.)"
+    )
+
+    def _offer_history_tools(self) -> None:
+        """The context now holds a summary in place of real messages: switch on the tools that
+        read the full history, and tell the model in the summary that they exist."""
+        try:
+            from agentlib.tools.plugins import PLUGIN_TOOLSETS
+
+            if "history" not in PLUGIN_TOOLSETS:
+                return
+            self.enabled_toolsets.add("history")
+        except Exception:
+            return
+        for m in self.messages:
+            c = m.get("content") if isinstance(m, dict) else None
+            if (
+                m.get("role") == "system"
+                and isinstance(c, str)
+                and c.startswith(("Running conversation summary", "The following is a compressed transcript"))
+                and "history_search" not in c
+            ):
+                m["content"] = c + self.HISTORY_HINT
 
     def _context_base_is_now(self) -> None:
         self._ctx_base_len = len(self.messages)
@@ -633,6 +660,11 @@ class AgentSession:
         from agentlib.session_commands import cmd_session
 
         return SessionLineResult(output=cmd_session(self, s))
+
+    def _cmd_history(self, s: str) -> SessionLineResult:
+        from agentlib.history_commands import cmd_history
+
+        return SessionLineResult(output=cmd_history(self, s))
 
     def _cmd_schedule(self, s: str) -> SessionLineResult:
         from agentlib.schedule_commands import cmd_schedule

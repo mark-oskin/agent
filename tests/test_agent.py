@@ -1504,3 +1504,20 @@ def test_a_reply_cut_off_twice_ends_with_advice_not_a_bare_500(monkeypatch):
     # Any other server error is reported as before, at once.
     out = run_main(monkeypatch, ["agent.py", "say", "hi"], [_j(action="error", error="500 boom"), _j(action="answer", answer="never")])
     assert "500 boom" in out and "never" not in out and "/compact" not in out
+
+
+def test_a_prompt_larger_than_the_window_is_summarised_and_retried(monkeypatch):
+    too_big = (
+        "400 Client Error: Bad Request for url: http://localhost:11434/api/chat — the server said: "
+        "request (6347 tokens) exceeds the available context size (6144 tokens), try increasing it"
+    )
+    out = run_main(
+        monkeypatch, ["agent.py", "say", "hi"], [_j(action="error", error=too_big), _j(action="answer", answer="fits now")]
+    )
+    assert out == "fits now"
+    out = run_main(
+        monkeypatch,
+        ["agent.py", "say", "hi"],
+        [_j(action="error", error=too_big), _j(action="error", error=too_big), _j(action="answer", answer="never")],
+    )
+    assert "never" not in out and "tool definitions alone take about" in out and "/tools disable" in out

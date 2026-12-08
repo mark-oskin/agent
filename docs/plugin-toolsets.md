@@ -34,6 +34,7 @@ Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `trigg
 | `browser` | Drive web pages: `browser_open`, `browser_click`, `browser_fill`, `browser_select`, `browser_view`, `browser_read`, `browser_press`, `browser_back`, `browser_close`. The model sees a page as text with numbered elements and acts by number. Chromium, WebKit or Brave. See [Browser tools](browser.md). |
 | `applescript` | `run_applescript` — runs AppleScript via `osascript` (timeouts, optional script echo, temp file mode for better error locations). **macOS only; side effects.** |
 | `schedule` | `schedule_add`, `schedule_list`, `schedule_cancel`: the agent asks to be given a command later, once at a time or at an interval. See [Scheduler](schedule.md). |
+| `history` | `history_search`, `history_read`: the agent looks up what was said earlier in its conversation, word for word. Switched on by itself the first time the context is summarised; see [Saving and restoring a session](session-save.md). |
 | `agents` | In **agent_tui**: `agent_start`, `agent_fork`, `agent_ask`, `agent_tell`, `agent_read`, `agent_list`, `agent_stop`. Start helper agents, give them work, read their answers and stop them. On by default there. See [Helper agents](agents.md). |
 
 ---

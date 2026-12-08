@@ -242,9 +242,17 @@ def _transcript_append_tool_result(
 def _reply_was_cut_off(err: object) -> bool:
     """The server could not read the model's tool call because the reply ended early."""
     low = str(err or "").lower()
-    return "invalid tool call arguments" in low or (
-        "tool call" in low and ("unexpected end of json" in low or "failed to parse" in low)
+    return (
+        "invalid tool call arguments" in low
+        or ("tool call" in low and ("unexpected end of json" in low or "failed to parse" in low))
+        or _prompt_too_big(err)
     )
+
+
+def _prompt_too_big(err: object) -> bool:
+    """The server refused the request because the prompt alone is larger than the window."""
+    low = str(err or "").lower()
+    return "exceeds the available context size" in low or "context length exceeded" in low
 
 
 def _prompt_overhead_tokens(system_message: str, native_tools, include_second_opinion: bool) -> int:
@@ -702,13 +710,27 @@ def run_agent_conversation_turn(
             sink_emit(
                 {
                     "type": "warning",
-                    "text": "The model's reply was cut off in the middle of a tool call (the context window is "
-                    "full). Summarising older messages and trying again.",
+                    "text": (
+                        "The conversation no longer fits the model's context window."
+                        if _prompt_too_big(response_data.get("error"))
+                        else "The model's reply was cut off in the middle of a tool call (the context window is full)."
+                    )
+                    + " Summarising older messages and trying again.",
                 }
             )
             continue
         elif action == "error":
-            if _reply_was_cut_off(response_data.get("error")):
+            if _prompt_too_big(response_data.get("error")):
+                response_data = {
+                    **response_data,
+                    "error": (
+                        "The request does not fit the model's context window even after summarising: the "
+                        f"instructions and tool definitions alone take about {overhead_tokens} tokens. "
+                        "/set ollama_context_tokens N asks Ollama for a larger window, and /tools disable "
+                        f"NAME turns off toolsets you do not need. (The server said: {response_data.get('error')})"
+                    ),
+                }
+            elif _reply_was_cut_off(response_data.get("error")):
                 response_data = {
                     **response_data,
                     "error": (

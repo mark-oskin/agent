@@ -3,6 +3,7 @@
 import asyncio
 import json
 import os
+import pathlib
 import threading
 
 import pytest
@@ -16,7 +17,7 @@ from tests.test_shells import FAKE_SSH, fake_ssh  # noqa: F401  (fixture)
 def home(tmp_path, monkeypatch):
     monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.chdir(tmp_path)
-    monkeypatch.setattr(SF, "_autosave_rotated", False)
+    SF.reset_autosave_for_tests()
     return tmp_path
 
 
@@ -119,7 +120,8 @@ def test_auto_save_is_off_unless_asked_for_and_keeps_the_previous_run(home, monk
 
     app, sess = _new()
     monkeypatch.setattr(AgentSession, "_execute_line", fake_line)
-    auto = home / ".agent_sessions" / "autosave.json"
+    auto = pathlib.Path(SF.autosave_path())
+    assert auto.name.startswith("autosave-") and auto.parent == home / ".agent_sessions"
     sess.execute_line("first")
     assert not auto.exists()  # off by default
 
@@ -130,10 +132,10 @@ def test_auto_save_is_off_unless_asked_for_and_keeps_the_previous_run(home, monk
     saved = json.loads(auto.read_text())
     assert _messages(auto, saved, 0)[-1]["content"] == "ok: second"
     # What the last run left is kept once, not overwritten by this run's first save.
-    previous = json.loads((home / ".agent_sessions" / "autosave-previous.json").read_text())
+    previous = json.loads(pathlib.Path(SF.previous_path(str(auto))).read_text())
     assert previous["agents"][0]["name"] == "old"
     sess.execute_line("third")
-    assert json.loads((home / ".agent_sessions" / "autosave-previous.json").read_text())["agents"][0]["name"] == "old"
+    assert json.loads(pathlib.Path(SF.previous_path(str(auto))).read_text())["agents"][0]["name"] == "old"
     assert len(_messages(auto, json.loads(auto.read_text()), 0)) == 6
 
 
@@ -178,7 +180,7 @@ def _stub_turns(monkeypatch):
 
 def test_tui_auto_save_and_resume(home, monkeypatch):
     _stub_turns(monkeypatch)
-    auto = home / ".agent_sessions" / "autosave.json"
+    auto = pathlib.Path(SF.autosave_path())
 
     async def first_run(app, pilot):
         app._run_line(0, "hello")
@@ -201,7 +203,7 @@ def test_tui_auto_save_and_resume(home, monkeypatch):
         assert app._sessions[1].messages[-1]["content"] == "ok: work on the parser"
         assert app._sessions[0].messages[-1]["content"] == "ok: hello"
 
-    monkeypatch.setattr(SF, "_autosave_rotated", False)
+    SF.reset_autosave_for_tests()
     _tui_run(resumed, agents=["main"], resume=True)
 
     async def nothing_to_resume(app, pilot):
@@ -209,7 +211,9 @@ def test_tui_auto_save_and_resume(home, monkeypatch):
         text = " ".join(str(getattr(l, "text", l)) for l in app._chat_logs[0].lines)
         assert "--resume: no automatic save" in text
 
-    auto.unlink()
+    for f in (home / ".agent_sessions").glob("autosave-*.json"):
+        f.unlink()
+    SF.reset_autosave_for_tests()
     _tui_run(nothing_to_resume, agents=["main"], resume=True)
 
 
@@ -296,3 +300,29 @@ def test_tui_streaming_into_a_never_shown_pane_leaves_one_reply(home, monkeypatc
         assert count == 1 and "One two three" in text
 
     _tui_run(body, agents=["main"])
+
+
+def test_automatic_saves_are_per_directory_and_not_shared_by_two_running_programs(home, monkeypatch):
+    here = SF.autosave_path()
+    other = home / "elsewhere"
+    other.mkdir()
+    SF.reset_autosave_for_tests()
+    monkeypatch.chdir(other)
+    assert SF.autosave_path() != here  # another project, another file
+
+    SF.reset_autosave_for_tests()
+    monkeypatch.chdir(home)
+    assert SF.autosave_path() == here
+    # Another program that is still running owns that file: this run takes the next name
+    # and leaves it alone; --resume does not pick a session that is in use either.
+    os.makedirs(os.path.dirname(here), exist_ok=True)
+    with open(here, "w") as f:
+        json.dump({"kind": SF.KIND, "version": 1, "pid": os.getppid(), "agents": [{"name": "main", "messages": []}]}, f)
+    SF.reset_autosave_for_tests()
+    mine = SF.autosave_path()
+    assert mine != here and mine.endswith("-2.json")
+    assert SF.latest_autosave() == ""
+    # Once that program is gone, its save is the one to resume.
+    with open(here, "w") as f:
+        json.dump({"kind": SF.KIND, "version": 1, "pid": 999999, "agents": [{"name": "main", "messages": []}]}, f)
+    assert SF.latest_autosave() == here and SF.resolve_path("autosave", str(home)) == here

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import copy
 import datetime as _dt
+import hashlib
 import json
 import os
 import re
@@ -40,8 +41,15 @@ def sessions_dir() -> str:
 
 
 def resolve_path(name: str, cwd: str) -> str:
-    """A bare name is a file in the sessions directory; anything path-like is used as a path."""
+    """A bare name is a file in the sessions directory; anything path-like is used as a path.
+
+    ``autosave`` is the latest automatic save for the directory ``cwd``, and
+    ``autosave-previous`` the one before it.
+    """
     raw = (name or "").strip() or DEFAULT_NAME
+    if raw.lower() in (AUTOSAVE_NAME, AUTOSAVE_PREVIOUS_NAME):
+        latest = latest_autosave() or autosave_candidates("")[0]  # by the directory the program started in
+        return previous_path(latest) if raw.lower() == AUTOSAVE_PREVIOUS_NAME else latest
     if os.sep in raw or raw.startswith(("~", ".")) or raw.lower().endswith(".json"):
         p = os.path.expanduser(raw)
         return p if os.path.isabs(p) else os.path.abspath(os.path.join(cwd or os.getcwd(), p))
@@ -81,11 +89,61 @@ def write_file(path: str, data: dict) -> None:
         pass
 
 
-_autosave_rotated = False
+# The automatic save belongs to a working directory, so two projects do not overwrite each
+# other, and to one running program: a second one started in the same directory takes the
+# next free name (autosave-NAME-2). ``_autosave`` holds this run's choice.
+_autosave: Dict[str, Any] = {"path": None, "rotated": False}
 
 
-def autosave_path() -> str:
-    return os.path.join(sessions_dir(), AUTOSAVE_NAME + ".json")
+def reset_autosave_for_tests() -> None:
+    _autosave.update(path=None, rotated=False)
+
+
+def _dir_key(cwd: str) -> str:
+    real = os.path.realpath(cwd or os.getcwd())
+    name = re.sub(r"[^A-Za-z0-9_.-]+", "-", os.path.basename(real)).strip("-") or "root"
+    return f"{name}-{hashlib.sha1(real.encode('utf-8')).hexdigest()[:8]}"
+
+
+def _owner_alive(path: str) -> bool:
+    """True when the program that wrote ``path`` is another one that is still running."""
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            pid = int(json.load(f).get("pid") or 0)
+    except Exception:
+        return False
+    if pid <= 0 or pid == os.getpid():
+        return False
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except OSError:
+        return True
+    return True
+
+
+def autosave_candidates(cwd: str) -> List[str]:
+    base = f"{AUTOSAVE_NAME}-{_dir_key(cwd)}"
+    return [os.path.join(sessions_dir(), base + (f"-{i}" if i > 1 else "") + ".json") for i in range(1, 10)]
+
+
+def autosave_path(cwd: str = "") -> str:
+    """Where this run saves automatically (chosen once: the first name no other run is using)."""
+    if _autosave["path"] is None:
+        options = autosave_candidates(cwd)
+        _autosave["path"] = next((p for p in options if not _owner_alive(p)), options[-1])
+    return _autosave["path"]
+
+
+def latest_autosave(cwd: str = "") -> str:
+    """The most recent automatic save for this directory that no running program owns ("" if none)."""
+    found = [p for p in autosave_candidates(cwd) if os.path.isfile(p) and not _owner_alive(p)]
+    return max(found, key=os.path.getmtime) if found else ""
+
+
+def previous_path(path: str) -> str:
+    return path[:-5] + "-previous.json"
 
 
 def data_dir(path: str) -> str:
@@ -93,17 +151,16 @@ def data_dir(path: str) -> str:
     return (path[:-5] if path.lower().endswith(".json") else path) + ".data"
 
 
-def rotate_autosave_once() -> None:
+def rotate_autosave_once(cwd: str = "") -> None:
     """Before the first automatic save of a run: keep what the last run left as
-    ``autosave-previous``, so starting a new conversation does not destroy the one before."""
-    global _autosave_rotated
-    if _autosave_rotated:
+    ``...-previous``, so starting a new conversation does not destroy the one before."""
+    if _autosave["rotated"]:
         return
-    _autosave_rotated = True
-    path = autosave_path()
+    _autosave["rotated"] = True
+    path = autosave_path(cwd)
     if not os.path.isfile(path):
         return
-    prev = os.path.join(sessions_dir(), AUTOSAVE_PREVIOUS_NAME + ".json")
+    prev = previous_path(path)
     try:
         shutil.rmtree(data_dir(prev), ignore_errors=True)
         os.replace(path, prev)
@@ -228,12 +285,12 @@ def save_session(path: str, host: str, settings: Any, agents: List[tuple], **kw)
     return state
 
 
-def save_autosave(host: str, settings: Any, agents: List[tuple], **kw) -> None:
+def save_autosave(host: str, settings: Any, agents: List[tuple], *, cwd: str = "", **kw) -> None:
     """The automatic save, done here and now (the plain REPL, and on quit)."""
-    rotate_autosave_once()
-    state, ops = prepare_save(autosave_path(), host, settings, agents, **kw)
+    rotate_autosave_once(cwd)
+    state, ops = prepare_save(autosave_path(cwd), host, settings, agents, **kw)
     run_ops(ops)
-    write_file(autosave_path(), state)
+    write_file(autosave_path(cwd), state)
 
 
 def load_conversation(path: str, agent: dict) -> Tuple[list, list, int]:
@@ -303,6 +360,7 @@ def new_file(host: str, settings: dict, agents: List[dict], *, active: str = "",
         "kind": KIND,
         "version": VERSION,
         "saved_at": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"),
+        "pid": os.getpid(),
         "host": host,
         "settings": settings,
         "active": active,

@@ -1658,10 +1658,13 @@ class AgentTuiApp(App[None]):
         """``--resume``: load what auto_save last wrote, as ``/session load autosave`` would."""
         from agentlib import session_file as SF
 
-        path = SF.autosave_path()
         chat = self._chat_logs[0]
-        if not os.path.isfile(path):
-            chat.write(Text.from_markup(f"[yellow]--resume: no automatic save at {escape(path)}. /set auto_save on keeps one.[/yellow]"))
+        if not SF.latest_autosave():
+            chat.write(
+                Text.from_markup(
+                    "[yellow]--resume: no automatic save for this directory. /set auto_save on keeps one.[/yellow]"
+                )
+            )
             return
         self._run_line(0, f"/session load {SF.AUTOSAVE_NAME}")
 

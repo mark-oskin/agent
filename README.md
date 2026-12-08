@@ -146,6 +146,7 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/load` · `/unload` · `/extensions` | Load optional REPL extensions from a `.py` file (`register_repl`), list loaded paths, or unload all — see **[docs/repl-extensions.md](docs/repl-extensions.md)** |
 | `/cd` · `/chdir` | Set the session working directory (tools, `run_command`, `!`) — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/schedule` | Run a line later: `in 10m LINE`, `at 15:30 LINE`, `every 5m LINE`, `cancel NAME` — see **[docs/schedule.md](docs/schedule.md)** |
+| `/history` | The full conversation, including what was summarised out of the model's context: `/history [N]`, `search WORDS`, `read N [COUNT]`, `save FILE` — see **[docs/session-save.md](docs/session-save.md)** |
 | `/session` | Save and restore everything that is open: `save [NAME]`, `load [NAME]`, `list` — see **[docs/session-save.md](docs/session-save.md)** |
 | `/shell` | The shells the session keeps open: list, `ssh HOST`, `new`, `use`, `close`, `restart` — see **[docs/shell.md](docs/shell.md)** |
 | `/context …` · `/load_context` · `/save_context` | Load/save transcript JSON; **`/context start_log`** enables per-turn auto-save to a file — see **[docs/repl-session.md](docs/repl-session.md)** |
@@ -265,6 +266,7 @@ Each plugin file defines a **`TOOLSET`** dict: `name`, `description`, optional `
 | `browser` | Drive web pages: fill in forms, click, choose from dropdowns, log in. Works with Chromium, WebKit or Brave. Install **`uv sync --extra browser`**; see **[docs/browser.md](docs/browser.md)** |
 | `applescript` | `run_applescript` (macOS `osascript`) — see **[docs/plugin-toolsets.md](docs/plugin-toolsets.md)** |
 | `schedule` | Have a command run later, once at a time or at an interval (`schedule_add`, `schedule_list`, `schedule_cancel`) — see **[docs/schedule.md](docs/schedule.md)** |
+| `history` | Look up what was said earlier, word for word (`history_search`, `history_read`). Switched on by itself the first time a conversation's context is summarised — see **[docs/session-save.md](docs/session-save.md)** |
 | `agents` | In **agent_tui**, start helper agents, give them work, read their answers and stop them (`agent_start`, `agent_ask`, …) — see **[docs/agents.md](docs/agents.md)** |
 | `queue` | Named in-memory FIFO lists for the model (`list_add`, …) — see **[docs/queue.md](docs/queue.md)** and optional **`/queue`** REPL extension |
 
