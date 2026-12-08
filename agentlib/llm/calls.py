@@ -15,6 +15,29 @@ from agentlib.llm.request_options import (
 )
 
 
+def raise_for_status_with_reason(r) -> None:
+    """``raise_for_status`` that keeps what the server said was wrong.
+
+    Ollama and hosted APIs put the reason in the body ("properties must be an object", "model
+    not found"); the bare status line says nothing a user can act on.
+    """
+    try:
+        r.raise_for_status()
+    except requests.HTTPError as e:
+        reason = ""
+        try:
+            data = r.json()
+            err = data.get("error") if isinstance(data, dict) else None
+            reason = str(err.get("message") if isinstance(err, dict) else err or "")
+        except Exception:
+            reason = (getattr(r, "text", "") or "")[:300]
+        reason = " ".join(reason.split())
+        if reason and reason not in str(e):
+            raise requests.HTTPError(f"{e} — the server said: {reason}", response=r) from None
+        raise
+
+
+
 _THINK_FALLBACK_WARNING = (
     "Ollama rejected thinking for this model (HTTP 400); retrying without the think option.\n"
 )
@@ -179,14 +202,14 @@ def call_ollama_plaintext(
             try:
                 if streaming:
                     with requests.post(url, json=body, stream=True, timeout=600) as r:
-                        r.raise_for_status()
+                        raise_for_status_with_reason(r)
                         msg, usage, _ = merge_stream_message_chunks(
                             llm_streaming.iter_ollama_ndjson_lines_from_response(r),
                             stream_chunks=False,
                         )
                     return (msg.get("content") or "").strip(), usage
                 r = requests.post(url, json=body, timeout=600)
-                r.raise_for_status()
+                raise_for_status_with_reason(r)
                 data = r.json()
                 msg = data.get("message") or {}
                 usage = data.get("usage") if isinstance(data, dict) else None
@@ -220,7 +243,7 @@ def call_hosted_chat_plain(messages: list, *, base_url: str, model: str, api_key
     }
     try:
         r = requests.post(url, json=body, headers=headers, timeout=120)
-        r.raise_for_status()
+        raise_for_status_with_reason(r)
         data = r.json()
         choice0 = (data.get("choices") or [{}])[0]
         msg = choice0.get("message") or {}
@@ -276,7 +299,7 @@ def call_llm_json_content(
         )
         try:
             r = requests.post(url, json=body, headers=headers, timeout=300)
-            r.raise_for_status()
+            raise_for_status_with_reason(r)
             data = r.json()
             choice0 = (data.get("choices") or [{}])[0]
             msg = choice0.get("message") or {}
@@ -306,14 +329,14 @@ def call_llm_json_content(
             body = {**payload, "stream": streaming}
             if streaming:
                 with requests.post(url, json=body, stream=True, timeout=300) as r:
-                    r.raise_for_status()
+                    raise_for_status_with_reason(r)
                     msg, usage, _ = merge_stream_message_chunks(
                         llm_streaming.iter_ollama_ndjson_lines_from_response(r),
                         stream_chunks=verbose >= 2,
                     )
             else:
                 r = requests.post(url, json=body, timeout=300)
-                r.raise_for_status()
+                raise_for_status_with_reason(r)
                 data = r.json()
                 msg = data.get("message") or {}
                 usage = ollama_usage_from_chat_response(data)
@@ -375,7 +398,7 @@ def call_hosted_agent_chat(
 
     try:
         with requests.post(url, json=body, headers=headers, stream=True, timeout=600) as r:
-            r.raise_for_status()
+            raise_for_status_with_reason(r)
             msg, _, _ = merge_fn(
                 llm_streaming.iter_openai_sse_data_objects(r),
                 stream_chunks=stream_debug,
@@ -475,7 +498,7 @@ def call_ollama_chat(
             try:
                 if streaming:
                     with requests.post(url, json=body, stream=True, timeout=600) as r:
-                        r.raise_for_status()
+                        raise_for_status_with_reason(r)
                         msg, usage, streamed = merge_stream_message_chunks(
                             llm_streaming.iter_ollama_ndjson_lines_from_response(r),
                             stream_chunks=stream_llm,
@@ -487,7 +510,7 @@ def call_ollama_chat(
                     text = message_to_agent_json_text(msg, enabled_tools)
                     return text, usage, streamed, last_msg
                 r = requests.post(url, json=body, timeout=600)
-                r.raise_for_status()
+                raise_for_status_with_reason(r)
                 data = r.json()
                 if ollama_debug:
                     sink_emit({"type": "debug", "text": f"[DEBUG] Ollama API response: {data!r}"})

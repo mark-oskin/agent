@@ -438,13 +438,32 @@ def tool_parameters_schema(tool_id: str) -> Optional[dict[str, Any]]:
     tid = (tool_id or "").strip()
     if not tid:
         return None
-    core = core_tool_parameters_schema(tid)
-    if core is not None:
-        return core
-    plugin = plugin_parameters_schema(tid)
-    if plugin is not None:
-        return plugin
-    return mcp_parameters_schema(tid)
+    schema = core_tool_parameters_schema(tid)
+    if schema is None:
+        schema = plugin_parameters_schema(tid)
+    if schema is None:
+        schema = mcp_parameters_schema(tid)
+    return _well_formed_parameters(schema)
+
+
+def _well_formed_parameters(schema: Optional[dict[str, Any]]) -> Optional[dict[str, Any]]:
+    """An object schema that always has a ``properties`` object.
+
+    A tool that takes no arguments is often written ``{"type": "object"}`` (MCP servers do
+    this). Models whose chat template comes from the GGUF file reject the whole request for
+    that: Ollama answers 500 "properties must be an object".
+    """
+    if schema is None:
+        return None
+    props = schema.get("properties")
+    if schema.get("type") == "object" and isinstance(props, dict):
+        return schema
+    fixed = dict(schema)
+    fixed["type"] = "object"
+    fixed["properties"] = props if isinstance(props, dict) else {}
+    if not isinstance(fixed.get("required"), list):
+        fixed.pop("required", None)
+    return fixed
 
 
 def tool_has_native_schema(tool_id: str) -> bool:

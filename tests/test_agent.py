@@ -1353,3 +1353,37 @@ def test_app_context_compaction_runs_with_the_real_summarizer(monkeypatch):
     # The context_manager setting switches it off.
     app.settings.set_from_text("context_manager", "off")
     assert compact(msgs, user_query="go on", primary_profile=None, verbose=0) == msgs
+
+
+def test_a_tool_without_arguments_is_sent_with_an_empty_properties_object():
+    """GGUF-template models reject the whole request otherwise (Ollama: 500 "properties must be an object")."""
+    from agentlib.llm import tool_schemas as T
+    from agentlib.tools.plugins import PLUGIN_TOOLSETS
+
+    ids = set(T.CORE_TOOL_DESCRIPTIONS) | {
+        td["id"] for ts in PLUGIN_TOOLSETS.values() for td in ts.get("tools", []) if isinstance(td, dict)
+    }
+    assert {"browser_back", "run_pytest"} <= ids
+    for tid in ids:
+        schema = T.tool_parameters_schema(tid)
+        if schema is not None:
+            assert schema.get("type") == "object" and isinstance(schema.get("properties"), dict), tid
+    assert T._well_formed_parameters({"type": "object"}) == {"type": "object", "properties": {}}
+    assert T._well_formed_parameters({"properties": None, "required": None}) == {"type": "object", "properties": {}}
+
+
+def test_a_failed_model_request_says_what_the_server_said():
+    import requests
+
+    from agentlib.llm.calls import raise_for_status_with_reason
+
+    r = requests.Response()
+    r.status_code, r.url = 500, "http://localhost:11434/api/chat"
+    r._content = b'{"error":"JSON schema error at #: properties must be an object"}'
+    with pytest.raises(requests.HTTPError) as e:
+        raise_for_status_with_reason(r)
+    assert "500 Server Error" in str(e.value) and "the server said: JSON schema error at #: properties must be an object" in str(e.value)
+    r._content = b'{"error":{"message":"bad key"}}'
+    with pytest.raises(requests.HTTPError) as e:
+        raise_for_status_with_reason(r)
+    assert str(e.value).endswith("the server said: bad key")
