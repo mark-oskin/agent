@@ -60,7 +60,7 @@ The slash commands are unchanged and work on the same agents:
 | `/list` | List the agents. |
 | `/send NAME LINE` | Send a line without waiting. |
 | `/turn NAME LINE` | Send a line and wait for the result. |
-| `/kill NAME` | Close an agent. |
+| `/kill NAME` | Close an agent. If it is working, that work is cancelled. Other agents carry on. |
 
 ## See also
 

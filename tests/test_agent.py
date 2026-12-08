@@ -1233,6 +1233,32 @@ def test_deliverable_first_answer_followup_demands_artifact():
     assert "plain text" in native and "action" not in native
 
 
+def test_a_document_must_be_asked_for_not_merely_mentioned():
+    from agentlib.deliverables import user_wants_written_deliverable as wants
+
+    for asks in (
+        "Write a report on the Q3 numbers.",
+        "Draft me a short essay about owls",
+        "Give me a 2 page document about foo.",
+        "Can you put together a status report for the board?",
+        "I need a white paper on battery storage",
+        "Please prepare the incident write-up",
+    ):
+        assert wants(asks) is True, asks
+    for mentions in (
+        "Read facts.txt in the current directory and report the cat's name.",
+        "Check the build and report back.",
+        "Read the document and tell me who signed it.",
+        "What does the report say about revenue?",
+        "Summarise this essay in one line",
+        "Find the bug report number in notes.txt",
+        "Write a function to parse the report file",
+        "I need you to read the document and tell me the date",
+        "Create a script and report any errors",
+    ):
+        assert wants(mentions) is False, mentions
+
+
 def test_user_wants_written_deliverable_false():
     from agentlib.deliverables import user_wants_written_deliverable
 

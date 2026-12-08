@@ -144,6 +144,7 @@ In the TUI, normal slash-command help and confirmations appear in the **main tra
 | `/load` · `/unload` · `/extensions` | Load optional REPL extensions from a `.py` file (`register_repl`), list loaded paths, or unload all — see **[docs/repl-extensions.md](docs/repl-extensions.md)** |
 | `/cd` · `/chdir` | Set the session working directory (tools, `run_command`, `!`) — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/schedule` | Run a line later: `in 10m LINE`, `at 15:30 LINE`, `every 5m LINE`, `cancel NAME` — see **[docs/schedule.md](docs/schedule.md)** |
+| `/session` | Save and restore everything that is open: `save [NAME]`, `load [NAME]`, `list` — see **[docs/session-save.md](docs/session-save.md)** |
 | `/shell` | The shells the session keeps open: list, `ssh HOST`, `new`, `use`, `close`, `restart` — see **[docs/shell.md](docs/shell.md)** |
 | `/context …` · `/load_context` · `/save_context` | Load/save transcript JSON; **`/context start_log`** enables per-turn auto-save to a file — see **[docs/repl-session.md](docs/repl-session.md)** |
 | `/source FILE` | Run each non-empty line of a UTF-8 file as a REPL line (batch setup) — **[docs/repl-session.md](docs/repl-session.md)** |

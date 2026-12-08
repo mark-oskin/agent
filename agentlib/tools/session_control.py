@@ -35,6 +35,11 @@ def session_command_blocked_reason(line: str) -> Optional[str]:
     low = raw.lower()
     if low in _BLOCKED_EXACT:
         return "session_command error: /quit and /exit are not allowed via session_command."
+    if low == "/session load" or low.startswith(("/session load ", "/session load\t")):
+        return (
+            "session_command error: /session load replaces every open agent, this one included, "
+            "so it cannot run in the middle of a reply. The user can type it. /session save is allowed."
+        )
     for prefix in _BLOCKED_PREFIXES:
         if low == prefix or low.startswith(prefix + " ") or low.startswith(prefix + "\t"):
             return (

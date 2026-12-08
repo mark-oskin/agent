@@ -532,6 +532,14 @@ def _build_core_specs() -> tuple[ReplCommandSpec, ...]:
             handler=lambda s, ln: s._cmd_repl_extensions(ln),
         ),
         S(
+            "/session",
+            match="first_token",
+            priority=50,
+            help_line="  /session [save [NAME] | load [NAME] | list]",
+            help_order=113,
+            handler=lambda s, ln: s._cmd_session(ln),
+        ),
+        S(
             "/schedule",
             match="first_token",
             priority=50,

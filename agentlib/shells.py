@@ -156,8 +156,13 @@ def _close_all_at_exit() -> None:
 class Shell:
     """One long-lived shell, here or on another computer."""
 
-    def __init__(self, name: str, *, ssh_args: Optional[List[str]] = None, start_dir: str = "") -> None:
+    def __init__(
+        self, name: str, *, ssh_args: Optional[List[str]] = None, start_dir: str = "", managed: bool = False
+    ) -> None:
         self.name = name
+        # Opened on purpose with /shell (and so reopened by /session load), as opposed to a
+        # connection that came about by running ssh in the shell.
+        self.managed = managed
         self.ssh_args = list(ssh_args) if ssh_args else None
         self.host = ssh_host_of(self.ssh_args) if self.ssh_args else ""
         self.cwd = start_dir or ""
@@ -466,6 +471,7 @@ class ShellSet:
             sh, err = self._get(name)
             if sh is None:
                 return err
+            sh.managed = True
             err = sh.start()
             if err:
                 self.shells.pop(name, None)
@@ -473,7 +479,7 @@ class ShellSet:
             self.current = name
             return ""
 
-    def connect(self, ssh_args: List[str], name: str = "") -> Tuple[Optional[Shell], str]:
+    def connect(self, ssh_args: List[str], name: str = "", *, managed: bool = False) -> Tuple[Optional[Shell], str]:
         """Open a shell on another computer and make it the current one."""
         with self._lock:
             host = ssh_host_of(ssh_args)
@@ -481,13 +487,14 @@ class ShellSet:
             old = self.shells.get(name)
             if old is not None:
                 if old.remote and old.alive:
+                    old.managed = old.managed or managed
                     self.current = name
                     return old, ""
                 old.close()
                 self.shells.pop(name, None)
             if len(self.shells) >= MAX_SHELLS:
                 return None, f"{MAX_SHELLS} shells are open already. Close one first."
-            sh = Shell(name, ssh_args=ssh_args)
+            sh = Shell(name, ssh_args=ssh_args, managed=managed)
             err = sh.start()
             if err:
                 return None, err

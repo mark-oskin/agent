@@ -6,6 +6,14 @@ import re
 from typing import Callable
 
 
+_MAKE_A_DOCUMENT_RE = re.compile(
+    r"\b(write|draft|compose|produce|prepare|author|create|generate|put\s+together|give\s+me|i\s+need|i\s+want)\b"
+    r"(?:\s+(?!and\b|then\b|to\b|that\b|which\b)[\w'-]+){0,4}?\s+"
+    r"(?:a|an|the|my|our|this|that|some)\s+(?:(?!and\b|then\b|to\b|that\b|which\b)[\w'-]+\s+){0,4}?"
+    r"(document|essay|report|manuscript|white\s*paper|writeup|write-up)\b"
+)
+
+
 def user_wants_written_deliverable(user_query: str) -> bool:
     """Heuristic: user asked for a substantive written artifact (not just Q&A)."""
     q = (user_query or "").strip().lower()
@@ -15,7 +23,9 @@ def user_wants_written_deliverable(user_query: str) -> bool:
         r"\b(letter|memo|e-?mail)\b", q
     ):
         return True
-    if re.search(r"\b(document|essay|report|manuscript|white\s*paper|writeup|write-up)\b", q):
+    # A piece of writing must be asked FOR: a verb of making, then the thing, a few words apart.
+    # The noun alone is not enough ("read the document and tell me...", "report the cat's name").
+    if _MAKE_A_DOCUMENT_RE.search(q):
         return True
     if re.search(r"\b(page|pages)\b", q) and re.search(
         r"\b(write|draft|produce|author|compose|deliver)\b", q

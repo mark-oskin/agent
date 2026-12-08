@@ -19,6 +19,8 @@ These commands affect **where tools run** and how the **transcript** is stored o
 
 ## Context bundles: `/context` · `/load_context` · `/save_context`
 
+These save and load **one agent's conversation**. To save every open agent with its settings, shells and schedule, see **[`/session`](session-save.md)**.
+
 ### JSON format
 
 Load/save logic lives in **`agentlib/context/io.py`**. A file may be:

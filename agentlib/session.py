@@ -349,8 +349,8 @@ class AgentSession:
         res, sh, notes = self.shells.run(command, timeout=timeout, shell=shell or "")
         return shells_mod.format_result(res, sh, notes)
 
-    def _connect_shell(self, ssh_args: list, name: str = "") -> str:
-        sh, err = self.shells.connect(ssh_args, name)
+    def _connect_shell(self, ssh_args: list, name: str = "", *, managed: bool = False) -> str:
+        sh, err = self.shells.connect(ssh_args, name, managed=managed)
         if sh is None:
             host = shells_mod.ssh_host_of(ssh_args)
             return (
@@ -499,6 +499,11 @@ class AgentSession:
         self.python_delegate_line = getattr(parent, "python_delegate_line", None)
         self.python_enqueue_line = getattr(parent, "python_enqueue_line", None)
         self.python_host_command = getattr(parent, "python_host_command", None)
+
+    def _cmd_session(self, s: str) -> SessionLineResult:
+        from agentlib.session_commands import cmd_session
+
+        return SessionLineResult(output=cmd_session(self, s))
 
     def _cmd_schedule(self, s: str) -> SessionLineResult:
         from agentlib.schedule_commands import cmd_schedule

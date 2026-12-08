@@ -598,6 +598,7 @@ class AgentTuiApp(App[None]):
         self._stopping_names: Dict[int, str] = {}
         self._ended_answers: Dict[str, str] = {}
         self._lane_turn_queues: Dict[int, List[str]] = {}
+        self._widget_serial = 0
         self._active_lane = 0
         self._sessions: List = []
         self._embed_app = None
@@ -627,6 +628,8 @@ class AgentTuiApp(App[None]):
         self._chat_logs: List[SelectableRichLog] = []
         self._prompt_hist_lines: Dict[int, List[str]] = {}
         self._prompt_hist_idx: Dict[int, Optional[int]] = {}
+        # The thread running each agent's turn, by id(session): a lane's position can change
+        # when another agent closes, the agent it belongs to cannot.
         self._lane_worker_threads: Dict[int, threading.Thread] = {}
         # Case-folded label of the first `--agent` slot (default "Agent 1"): shares ~/.agent_repl_history with the CLI.
         self._startup_agent_label_key: str = self._lane_labels[0].casefold().strip()
@@ -721,8 +724,6 @@ class AgentTuiApp(App[None]):
         for i, (label, model_part) in enumerate(self._specs):
             prof = LlmProfile(backend="ollama", model=model_part) if model_part.strip() else None
             py_kw = dict(
-                python_fork_agent=(lambda li=i: lambda name, cmds=None: self._fork_lane_hook(li, name, cmds, background=False))(),
-                python_fork_background_agent=(lambda li=i: lambda name, cmds=None: self._fork_lane_hook(li, name, cmds, background=True))(),
                 python_delegate_line=self._python_delegate_bridge,
                 python_enqueue_line=self._python_enqueue_bridge,
                 python_host_command=self._python_host_bridge,
@@ -746,6 +747,7 @@ class AgentTuiApp(App[None]):
             self._sessions.append(sess)
             sess.set_ask_user(lambda q, s=sess: self._ask_user_bridge(s, q))
             sess.deliver_scheduled = lambda line, s=sess: self._deliver_scheduled(s, line)
+            self._bind_fork_hooks(sess)
             # The agent_* tools are on in every TUI session (a fork inherits them).
             sess.enabled_toolsets.add("agents")
             sess.enabled_tools.update(t["id"] for t in agents_tools.TOOLSET["tools"])
@@ -874,7 +876,7 @@ class AgentTuiApp(App[None]):
     def _on_busy_interrupt_result(self, lane: int, result: Optional[bool]) -> None:
         if result is not True:
             return
-        th = self._lane_worker_threads.get(lane)
+        th = self._worker_thread(lane)
         if th is None or not th.is_alive():
             self._feedback_chat(
                 lane,
@@ -992,8 +994,11 @@ class AgentTuiApp(App[None]):
         except Exception:
             pass
 
-    def _mount_lane_widgets(self, idx: int, *, hidden: bool) -> SelectableRichLog:
+    def _mount_lane_widgets(self, idx: object, *, hidden: bool) -> SelectableRichLog:
         # Keep direct refs — query_one on an unmounted Vertical fails in Textual (dynamic /fork).
+        # Widget ids come from a counter, not the lane's position: positions are reused.
+        self._widget_serial += 1
+        idx = f"f{self._widget_serial}"
         thinking_log = SelectableRichLog(
             classes="thinking_log",
             id=f"thinking-{idx}",
@@ -1110,17 +1115,12 @@ class AgentTuiApp(App[None]):
             new_sess.repl_last_assistant_answer = None
         new_sess.set_ask_user(lambda q, s=new_sess: self._ask_user_bridge(s, q))
         new_sess.deliver_scheduled = lambda line, s=new_sess: self._deliver_scheduled(s, line)
-        new_sess.python_fork_agent = lambda name, cmds=None, li=new_idx: self._fork_lane_hook(
-            li, name, cmds, background=False
-        )
-        new_sess.python_fork_background_agent = lambda name, cmds=None, li=new_idx: self._fork_lane_hook(
-            li, name, cmds, background=True
-        )
+        self._bind_fork_hooks(new_sess)
 
         chat = self._mount_lane_widgets(new_idx, hidden=not switch_to_new)
         ol = self.query_one("#agent_list", OptionList)
         self._lane_labels.append(nm)
-        ol.add_option(Option(self._sidebar_line_for_lane(new_idx), id=f"agent-{new_idx}"))
+        ol.add_option(Option(self._sidebar_line_for_lane(new_idx), id=f"agent-f{self._widget_serial}"))
         self._sessions.append(new_sess)
         self._chat_live_buf[new_idx] = ""
         self._chat_stream_open[new_idx] = False
@@ -1232,28 +1232,52 @@ class AgentTuiApp(App[None]):
             return None, f"Ambiguous name {agent_name!r} (lanes {lanes_s})."
         return matches[0], None
 
-    def _is_lane_worker_thread(self, lane_idx: int) -> bool:
-        from agentlib.tui_busy import is_lane_worker_thread
-
-        return is_lane_worker_thread(self._lane_worker_threads, lane_idx)
-
-    def _wait_until_lane_idle(self, lane_idx: int, poll: float = 0.05) -> None:
-        """Block until ``lane_idx`` is not busy (``/turn`` semantics). No-op when already on that lane's worker."""
-        from agentlib.tui_busy import wait_until_lane_idle
-
-        def is_busy(ln: int) -> bool:
-            busy_box: List[bool] = []
-            self.call_from_thread(
-                lambda: busy_box.append(ln in self._busy_lanes)
-            )
-            return bool(busy_box and busy_box[0])
-
-        wait_until_lane_idle(
-            lane_idx,
-            is_busy=is_busy,
-            lane_worker_threads=self._lane_worker_threads,
-            poll=poll,
+    def _bind_fork_hooks(self, sess) -> None:
+        """``fork_agent()`` in ``/call_python``: fork from the lane this session is in when called."""
+        sess.python_fork_agent = lambda name, cmds=None, s=sess: self._fork_lane_hook(s, name, cmds, background=False)
+        sess.python_fork_background_agent = lambda name, cmds=None, s=sess: self._fork_lane_hook(
+            s, name, cmds, background=True
         )
+
+    def _worker_thread(self, lane: int) -> Optional[threading.Thread]:
+        if 0 <= lane < len(self._sessions):
+            return self._lane_worker_threads.get(id(self._sessions[lane]))
+        return None
+
+    def _is_worker_thread_of(self, sess) -> bool:
+        th = self._lane_worker_threads.get(id(sess))
+        return th is not None and th is threading.current_thread()
+
+    def _ui_for(self, sess, fn: Callable[..., None], *args) -> None:
+        """From a worker thread: run ``fn(lane, *args)`` on the UI thread for the lane ``sess`` is in
+        *then*. Dropped when the agent has been closed. Never capture a lane index across a turn."""
+
+        def run() -> None:
+            k = self._lane_of_session(sess)
+            if k is not None:
+                fn(k, *args)
+
+        self._call_ui(run)
+
+    def _call_ui(self, fn: Callable[..., None], *args) -> None:
+        """``call_from_thread`` that is quiet when the app has already shut down."""
+        try:
+            self.call_from_thread(fn, *args)
+        except RuntimeError:
+            pass
+
+    def _emit_for_session(self, sess, ev: dict, turn_seq: Optional[int] = None) -> None:
+        self._ui_for(sess, self._dispatch_emit, dict(ev), turn_seq)
+
+    def _wait_until_session_idle(self, sess, poll: float = 0.05) -> None:
+        """Block until the agent is not busy (``/turn`` semantics). No-op on its own worker thread."""
+        if self._is_worker_thread_of(sess):
+            return
+        while True:
+            k = self._lane_of_session(sess)
+            if k is None or k not in self._busy_lanes:
+                return
+            time.sleep(poll)
 
     def _run_turn_for_lane_sync(self, agent_name: str, cmd: str) -> dict:
         """Blocking turn on a lane: wait until idle, run with emit + transcript, return full result."""
@@ -1275,7 +1299,7 @@ class AgentTuiApp(App[None]):
 
     def _fork_lane_hook(
         self,
-        parent_lane: int,
+        parent,
         name: str,
         commands=None,
         *,
@@ -1291,6 +1315,9 @@ class AgentTuiApp(App[None]):
         def ui() -> None:
             try:
                 before_n = self._n
+                parent_lane = parent if isinstance(parent, int) else self._lane_of_session(parent)
+                if parent_lane is None:
+                    parent_lane = self._active_lane
                 lane_idx = self._fork_new_lane(nm, cmds, parent_lane, switch_to_new=not background)
                 if lane_idx is None:
                     box.append({"type": "fork", "ok": False, "error": f"fork {nm!r} failed"})
@@ -1336,26 +1363,28 @@ class AgentTuiApp(App[None]):
                 "quit": False,
                 "output": f"Ambiguous agent {agent_name!r} (lanes {lanes_s}).",
             }
-        lane_idx = matches[0]
-        sess = self._sessions[lane_idx]
+        sess = self._sessions[matches[0]]
         cmd_stripped = (cmd or "").strip()
-        self._wait_until_lane_idle(lane_idx)
-        # Match _run_line: show the user message in this lane's chat before the model runs. Delegate
-        # used to call execute_line alone, so the transcript stayed blank until the assistant reply.
+        self._wait_until_session_idle(sess)
+        # Match _run_line: show the user message in this lane's chat before the model runs.
         turn_box: List[int] = []
 
         def prep() -> None:
-            turn_box.append(self._prepare_turn_ui(lane_idx, cmd_stripped))
+            k = self._lane_of_session(sess)
+            if k is not None:
+                turn_box.append(self._prepare_turn_ui(k, cmd_stripped))
 
         self.call_from_thread(prep)
+        if not turn_box:
+            return {"type": "command", "quit": False, "output": f"Agent {agent_name!r} has been closed."}
         turn_seq = turn_box[0]
-        nested_worker = self._is_lane_worker_thread(lane_idx)
+        nested_worker = self._is_worker_thread_of(sess)
         if not nested_worker:
-            self.call_from_thread(self._set_lane_busy, lane_idx, True)
+            self._ui_for(sess, self._set_lane_busy, True)
         captured: List[str] = []
 
-        def emit_fn(ev, ln=lane_idx, ts=turn_seq):
-            self._emit_for(ln, ev, ts)
+        def emit_fn(ev, ts=turn_seq):
+            self._emit_for_session(sess, ev, ts)
             sink_delegate_capture_append(ev, captured)
 
         try:
@@ -1363,7 +1392,7 @@ class AgentTuiApp(App[None]):
                 res = sess.execute_line(cmd_stripped)
         finally:
             if not nested_worker:
-                self.call_from_thread(self._set_lane_busy, lane_idx, False)
+                self._ui_for(sess, self._set_lane_busy, False)
 
         cap = "".join(captured).rstrip()
         if isinstance(res, dict) and cap:
@@ -1382,10 +1411,8 @@ class AgentTuiApp(App[None]):
 
         # Delegate bypasses _run_line → _turn_done; still append final assistant / command
         # output to this lane's transcript (same as _apply_turn_result after a normal turn).
-        self.call_from_thread(
-            lambda li=lane_idx, r=res, ts=turn_seq: self._apply_turn_result(
-                li, r, finalize_busy=False, turn_seq=ts
-            )
+        self._ui_for(
+            sess, lambda k, r=res, ts=turn_seq: self._apply_turn_result(k, r, finalize_busy=False, turn_seq=ts)
         )
         return res
 
@@ -1526,6 +1553,10 @@ class AgentTuiApp(App[None]):
             self._sync_prompt_enabled()
             return {"ok": True, "text": f"Switched to {self._lane_labels[lane]!r}."}
 
+        if op == "session_save":
+            return self._session_save(arg_s, sess)
+        if op == "session_load":
+            return self._session_load(arg_s, sess)
         if op == "last_answer":
             return self._host_ctl_snapshot(sess, arg_s if arg_s else None, kind="answer")
         if op == "last_question":
@@ -1559,6 +1590,130 @@ class AgentTuiApp(App[None]):
             hint = "(no last user question yet)"
         text = v.strip() if isinstance(v, str) and v.strip() else hint
         return {"ok": True, "text": text}
+
+    # --- /session save and /session load (agentlib/session_file.py). UI thread. ---
+
+    def _session_save(self, path: str, caller) -> dict:
+        from agentlib import session_file as SF
+
+        agents, parts, mid_reply = [], [], []
+        for i, sess in enumerate(self._sessions):
+            if sess in self._stopping:
+                continue
+            label = self._lane_labels[i]
+            agents.append(SF.snapshot_agent(sess, label))
+            n = len(sess.messages)
+            parts.append(f"{label} ({n} message{'' if n == 1 else 's'})")
+            if i in self._busy_lanes and sess is not caller:
+                mid_reply.append(label)
+        active = self._lane_labels[self._active_lane] if 0 <= self._active_lane < self._n else ""
+        data = SF.new_file(
+            "tui",
+            SF.snapshot_settings(self._embed_app.settings),
+            agents,
+            active=active,
+            extra={"ended_answers": dict(self._ended_answers)},
+        )
+        try:
+            SF.write_file(path, data)
+        except OSError as e:
+            return {"ok": False, "error": f"/session save: {e}", "text": f"/session save: {e}"}
+        text = f"Saved {len(agents)} agent{'' if len(agents) == 1 else 's'} to {path}: " + ", ".join(parts) + "."
+        if mid_reply:
+            text += (
+                "\nStill writing a reply when saved, so the file has their conversation up to that point: "
+                + ", ".join(mid_reply)
+                + "."
+            )
+        return {"ok": True, "text": text}
+
+    def _session_load(self, path: str, caller) -> dict:
+        from agentlib import session_file as SF
+
+        data, err = SF.read_file(path)
+        if data is None:
+            return {"ok": False, "error": err}
+        k = self._lane_of_session(caller)
+        if k is None:
+            k = self._active_lane
+            caller = self._sessions[k]
+        # Everything open goes, except the lane running this command, which becomes the first
+        # saved agent.
+        closed = 0
+        while self._n > 1:
+            victim = next(i for i in range(self._n) if self._sessions[i] is not caller)
+            self._kill_lane_at(victim)
+            closed += 1
+        k = self._lane_of_session(caller) or 0
+        self._stopping.clear()
+        self._stopping_names.clear()
+        ended = data.get("ended_answers")
+        self._ended_answers = {str(a): str(b) for a, b in ended.items()} if isinstance(ended, dict) else {}
+        unknown = SF.restore_settings(self._embed_app.settings, data.get("settings"))
+
+        lines = [f"Loaded {os.path.basename(path)} (saved {data.get('saved_at') or '?'})."]
+        if closed:
+            lines.append(f"Closed {closed} agent{'' if closed == 1 else 's'} that were open.")
+        shells: List[tuple] = []
+        taken: Set[str] = set()
+        for n, agent in enumerate(data["agents"]):
+            name = " ".join(str(agent.get("name") or f"Agent {n + 1}").split())[:40] or f"Agent {n + 1}"
+            while name.casefold() in taken:
+                name += "'"
+            taken.add(name.casefold())
+            if n == 0:
+                lane, sess = k, caller
+                self._lane_labels[lane] = name
+                self._lane_turn_queues.pop(lane, None)
+            else:
+                made = self._fork_new_lane(name, [], k, switch_to_new=False, clean=True)
+                if made is None:
+                    lines.append(f"{name}: could not be opened")
+                    continue
+                lane, sess = made, self._sessions[made]
+            notes = SF.restore_agent(sess, agent)
+            self._redraw_restored_lane(lane, name, agent)
+            self._refresh_sidebar_lane(lane)
+            lines.append(SF.summary_line(name, agent, notes))
+            shells.append((sess, agent, name))
+        want = str(data.get("active") or "").casefold()
+        show = next((i for i, lab in enumerate(self._lane_labels) if lab.casefold() == want), k)
+        self._show_lane(show)
+        self.query_one("#agent_list", OptionList).highlighted = show
+        self._sync_prompt_enabled()
+        if unknown:
+            lines.append("Settings this version does not have were skipped: " + ", ".join(unknown))
+        return {"ok": True, "text": "\n".join(lines), "shells": shells}
+
+    _RESTORE_SHOW_MESSAGES = 30
+
+    def _redraw_restored_lane(self, lane: int, name: str, agent: dict) -> None:
+        """Replace a pane's contents with the end of the restored conversation."""
+        chat = self._chat_logs[lane]
+        chat.clear()
+        self._chat_live_buf[lane] = ""
+        self._chat_stream_open[lane] = False
+        self._chat_stream_line_start.pop(lane, None)
+        self._chat_block_end.pop(lane, None)
+        self._thinking_buf[lane] = ""
+        self._thinking_follow[lane] = False
+        self._hide_thinking_panel(lane)
+        said = [
+            (m.get("role"), m.get("content"))
+            for m in agent.get("messages") or []
+            if isinstance(m, dict)
+            and m.get("role") in ("user", "assistant")
+            and isinstance(m.get("content"), str)
+            and m["content"].strip()
+        ]
+        chat.write(Text.from_markup(f"[bold]{escape(name)}[/bold] — [dim]restored from a saved session[/dim]\n"))
+        if len(said) > self._RESTORE_SHOW_MESSAGES:
+            hidden = len(said) - self._RESTORE_SHOW_MESSAGES
+            chat.write(Text.from_markup(f"[dim]({hidden} earlier messages are in the conversation but not shown)[/dim]\n"))
+            said = said[-self._RESTORE_SHOW_MESSAGES :]
+        for role, content in said:
+            who = "[bold green]You[/bold green]" if role == "user" else "[bold cyan]Assistant[/bold cyan]"
+            chat.write(Text.from_markup(f"{who}\n{escape(content.strip())}\n"))
 
     def _deliver_scheduled(self, sess, line: str) -> None:
         """A scheduled line is due for ``sess``: run it in its lane, behind anything it is doing."""
@@ -1745,13 +1900,7 @@ class AgentTuiApp(App[None]):
                 return found
             k, sess, label = found["lane"], found["session"], found["name"]
             was_busy = k in self._busy_lanes
-            self._lane_turn_queues.pop(k, None)
-            if was_busy:
-                th = self._lane_worker_threads.get(k)
-                if th is not None:
-                    _inject_keyboard_interrupt(th)
-            self._mark_stopping(k)
-            self._reap_stopped()
+            self._kill_lane_at(k)
             return {"ok": True, "name": label, "was_busy": was_busy}
 
         return self._on_ui(ui)
@@ -1781,27 +1930,13 @@ class AgentTuiApp(App[None]):
         return self._on_ui(ui)
 
     def _reap_stopped(self) -> None:
-        """Remove stopped agents whose lane is idle. UI thread only.
-
-        Removing a lane moves the last lane into its place, and a turn running in that last
-        lane holds its old position, so the removal waits until the last lane is idle too.
-        """
-        progress = True
-        while progress and self._stopping:
-            progress = False
-            for sess in list(self._stopping):
-                k = self._lane_of_session(sess)
-                if k is None:
-                    self._stopping.remove(sess)
-                    continue
-                last = self._n - 1
-                if k in self._busy_lanes or self._n <= 1:
-                    continue
-                if k != last and last in self._busy_lanes:
-                    continue
+        """Remove agents that ended themselves (``agent_end``) once their reply is finished. UI thread."""
+        for sess in list(self._stopping):
+            k = self._lane_of_session(sess)
+            if k is None:
+                self._stopping.remove(sess)
+            elif k not in self._busy_lanes and self._n > 1:
                 self._kill_lane_at(k)
-                progress = True
-                break
 
     def _sync_lane_visual_from(self, src: int, dst: int) -> None:
         """Copy transcript/UI state from lane ``src`` onto widgets at lane ``dst``."""
@@ -1856,62 +1991,47 @@ class AgentTuiApp(App[None]):
         from agentlib.scheduler import SCHEDULER
 
         SCHEDULER.cancel_session(victim)
+        # Stop what it was doing. Anything its turn still reports is dropped: it is looked up
+        # by session and finds no lane.
+        th = self._lane_worker_threads.pop(id(victim), None)
+        if th is not None:
+            _inject_keyboard_interrupt(th)
+        asked = self._pending_questions.pop(id(victim), None)
+        if asked is not None:
+            asked[0].set()
+
         last = self._n - 1
         prev_active = self._active_lane
         ol = self.query_one("#agent_list", OptionList)
+        victim_widget = self._lane_verticals[k]
 
+        # The last lane takes the freed position. Its widgets and all its per-lane state move
+        # with it untouched, so a turn it is in the middle of carries on.
         if k != last:
-            self._sessions[k] = self._sessions[last]
-            self._lane_labels[k] = self._lane_labels[last]
-            self._sync_lane_visual_from(last, k)
+            for seq in (self._sessions, self._lane_labels, self._lane_verticals, self._thinking_logs, self._chat_logs):
+                seq[k] = seq[last]
+        for d in (
+            self._chat_live_buf, self._chat_stream_open, self._chat_stream_line_start, self._chat_block_end,
+            self._lane_turn_seq, self._lane_gen_tok_s, self._lane_rate_tracker, self._lane_gen_rate_paint_at,
+            self._thinking_buf, self._thinking_follow, self._prompt_hist_lines, self._prompt_hist_idx,
+            self._lane_turn_queues,
+        ):  # fmt: skip
+            d.pop(k, None)
+            if k != last and last in d:
+                d[k] = d.pop(last)
+        for flags in (self._busy_lanes, self._lane_stream_gen_rate):
+            flags.discard(k)
+            if k != last and last in flags:
+                flags.discard(last)
+                flags.add(k)
+        for seq in (self._sessions, self._lane_labels, self._lane_verticals, self._thinking_logs, self._chat_logs):
+            seq.pop()
 
-            ol.replace_option_prompt_at_index(k, self._sidebar_line_for_lane(k))
-
-            self._chat_live_buf[k] = self._chat_live_buf[last]
-            self._chat_stream_open[k] = self._chat_stream_open.get(last, False)
-            self._lane_turn_seq[k] = self._lane_turn_seq.get(last, 0)
-            for marks in (self._chat_stream_line_start, self._chat_block_end):
-                if last in marks:
-                    marks[k] = marks[last]
-                else:
-                    marks.pop(k, None)
-            self._thinking_buf[k] = self._thinking_buf[last]
-            self._thinking_follow[k] = self._thinking_follow[last]
-
-        self._sessions.pop()
-        self._lane_labels.pop()
-        del self._chat_live_buf[last]
-        self._chat_stream_open.pop(last, None)
-        self._chat_stream_open.pop(k, None)
-        self._lane_turn_seq.pop(last, None)
-        self._lane_turn_seq.pop(k, None)
-        for marks in (self._chat_stream_line_start, self._chat_block_end):
-            marks.pop(last, None)
-            marks.pop(k, None)
-        del self._thinking_buf[last]
-        del self._thinking_follow[last]
-
-        self._busy_lanes.discard(last)
-        self._busy_lanes.discard(k)
-
-        if k != last:
-            tail_hist = self._prompt_hist_lines.pop(last, [])
-            self._prompt_hist_lines[k] = list(tail_hist)
-        else:
-            self._prompt_hist_lines.pop(last, None)
-        self._prompt_hist_idx.pop(last, None)
-        self._prompt_hist_idx.pop(k, None)
-
-        lane_widget = self._lane_verticals.pop()
-        lane_widget.remove()
-
-        self._thinking_logs.pop()
-        self._chat_logs.pop()
-
+        victim_widget.remove()
         ol.remove_option_at_index(last)
-        self._lane_turn_queues.pop(k, None)
-        self._lane_turn_queues.pop(last, None)
         self._n -= 1
+        if k != last:
+            ol.replace_option_prompt_at_index(k, self._sidebar_line_for_lane(k))
 
         if prev_active == last:
             self._active_lane = k if k != last else max(0, last - 1)
@@ -1972,36 +2092,39 @@ class AgentTuiApp(App[None]):
                     turn_box: List[int] = []
 
                     def prep(l=ln) -> None:
-                        turn_box.append(self._prepare_turn_ui(lane, l))
+                        k = self._lane_of_session(session)
+                        if k is not None:
+                            turn_box.append(self._prepare_turn_ui(k, l))
 
                     self.call_from_thread(prep)
+                    if not turn_box:
+                        return  # the agent was closed
                     turn_seq = turn_box[0]
-                    line_emit: Callable[[dict], None] = (
-                        lambda ev, ln=lane, ts=turn_seq: self._emit_for(ln, ev, ts)
-                    )
                     try:
-                        res = session.execute_line(ln, emit=line_emit)
-                    except KeyboardInterrupt:
-                        self.call_from_thread(self._turn_cancelled, lane)
-                        return
-                    self.call_from_thread(
-                        lambda r=res, ts=turn_seq: self._apply_turn_result(
-                            lane, r, finalize_busy=last, turn_seq=ts
+                        res = session.execute_line(
+                            ln, emit=lambda ev, ts=turn_seq: self._emit_for_session(session, ev, ts)
                         )
+                    except KeyboardInterrupt:
+                        self._ui_for(session, self._turn_cancelled)
+                        return
+                    self._ui_for(
+                        session,
+                        lambda k, r=res, ts=turn_seq, fin=last: self._apply_turn_result(
+                            k, r, finalize_busy=fin, turn_seq=ts
+                        ),
                     )
             except BaseException:
-                tb = traceback.format_exc()
-                self.call_from_thread(self._turn_error, lane, tb)
+                self._ui_for(session, self._turn_error, traceback.format_exc())
             finally:
+                self._call_ui(self._clear_worker_ref, session, threading.current_thread())
 
-                def _clear_worker_ref(ln: int = lane) -> None:
-                    self._lane_worker_threads.pop(ln, None)
-
-                self.call_from_thread(_clear_worker_ref)
-
-        th = threading.Thread(target=worker, name=f"agent-chain-{lane}", daemon=True)
-        self._lane_worker_threads[lane] = th
+        th = threading.Thread(target=worker, name="agent-chain", daemon=True)
+        self._lane_worker_threads[id(session)] = th
         th.start()
+
+    def _clear_worker_ref(self, session, thread: threading.Thread) -> None:
+        if self._lane_worker_threads.get(id(session)) is thread:
+            self._lane_worker_threads.pop(id(session), None)
 
     def _turn_seq_current(self, lane: int) -> int:
         return int(self._lane_turn_seq.get(lane, 0))
@@ -2458,24 +2581,20 @@ class AgentTuiApp(App[None]):
         session = self._sessions[lane]
 
         def worker() -> None:
-            emit: Callable[[dict], None] = lambda ev, ln=lane, ts=turn_seq: self._emit_for(ln, ev, ts)
+            # Everything below goes through the session: by the time the turn ends, another
+            # agent may have closed and this one may sit at a different position.
             try:
-                res = session.execute_line(line, emit=emit)
-                self.call_from_thread(self._turn_done, lane, res, turn_seq)
+                res = session.execute_line(line, emit=lambda ev: self._emit_for_session(session, ev, turn_seq))
+                self._ui_for(session, self._turn_done, res, turn_seq)
             except KeyboardInterrupt:
-                self.call_from_thread(self._turn_cancelled, lane)
+                self._ui_for(session, self._turn_cancelled)
             except BaseException:
-                tb = traceback.format_exc()
-                self.call_from_thread(self._turn_error, lane, tb)
+                self._ui_for(session, self._turn_error, traceback.format_exc())
             finally:
+                self._call_ui(self._clear_worker_ref, session, threading.current_thread())
 
-                def _clear_worker_ref(ln: int = lane) -> None:
-                    self._lane_worker_threads.pop(ln, None)
-
-                self.call_from_thread(_clear_worker_ref)
-
-        th = threading.Thread(target=worker, name=f"agent-turn-{lane}", daemon=True)
-        self._lane_worker_threads[lane] = th
+        th = threading.Thread(target=worker, name="agent-turn", daemon=True)
+        self._lane_worker_threads[id(session)] = th
         th.start()
 
     def _turn_error(self, lane: int, tb: str) -> None:

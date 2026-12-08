@@ -261,25 +261,58 @@ def test_tui_start_ask_read_and_stop(monkeypatch, tmp_path):
     _tui(monkeypatch, tmp_path, body)
 
 
-def test_tui_stop_cancels_a_working_agent_and_waits_until_removal_is_safe(monkeypatch, tmp_path):
+def test_tui_stopping_one_agent_leaves_another_agents_running_turn_intact(monkeypatch, tmp_path):
+    """Closing a lane moves the last lane into its place; a turn running there must carry on."""
+
     async def body(app, call, pilot):
         await call("agent_start", name="a", task="slow job")
         await call("agent_start", name="b", task="slow job too")
+        b = app._sessions[3]
         assert "a: working" in await call("agent_list")
-        out = await call("agent_read", name="a", timeout=1)
-        assert '"a" is still working after 1 seconds' in out
+        assert '"a" is still working after 1 seconds' in await call("agent_read", name="a", timeout=1)
 
-        # "a" is not the last lane and the last lane ("b") is mid-turn: "a" is cancelled and
-        # hidden at once, and its pane goes when "b" stops being busy.
+        # "a" is at position 2 and "b", mid-turn, is last: "a" goes at once and "b" takes its place.
         assert "that work was cancelled" in await call("agent_stop", name="a")
-        assert "a:" not in await call("agent_list") and "b: working" in await call("agent_list")
+        await pilot.pause()
+        assert app._lane_labels == ["main", "other", "b"] and app._sessions[2] is b
+        assert 2 in app._busy_lanes and 3 not in app._busy_lanes  # still working, at its new position
         assert '"a" has ended' in await call("agent_read", name="a", timeout=5)
+        # b's turn finishes into b's own pane, and b is idle afterwards.
+        b_chat = app._chat_logs[2]
+        monkeypatch.setattr(time, "sleep", lambda s: None)  # let the stubbed slow turn finish now
+        out = await call("agent_read", name="b", timeout=20)
+        assert '"b" is done. Its latest answer:\ndid: slow job too' in out
+        await pilot.pause(0.1)
+        assert not app._busy_lanes and app._chat_logs[2] is b_chat
+        # A hidden pane holds its writes until it is shown.
+        app._show_lane(2)
+        await pilot.pause(0.1)
+        shown = [str(getattr(line, "text", line)) for line in b_chat.lines]
+        assert any("did: slow job too" in t for t in shown), shown
+        assert not any("did: slow job too" in str(getattr(l, "text", l)) for lg in app._chat_logs[:2] for l in lg.lines)
+        app._show_lane(0)
+        # A new agent after all that: no clash with ids of panes that moved.
+        assert "Started" in await call("agent_start", name="c")
+        assert app._lane_labels == ["main", "other", "b", "c"]
         await call("agent_stop", name="b")
+        await call("agent_stop", name="c")
+        await pilot.pause()
+        assert app._lane_labels == ["main", "other"] and not app._lane_worker_threads
+
+    _tui(monkeypatch, tmp_path, body)
+
+
+def test_tui_kill_on_a_working_agent_stops_its_turn(monkeypatch, tmp_path):
+    async def body(app, call, pilot):
+        await call("agent_start", name="a", task="slow job")
+        await pilot.pause(0.1)
+        assert 2 in app._busy_lanes
+        app._kill_lane_at(2)  # what /kill does
         for _ in range(200):
             await pilot.pause(0.02)
-            if app._n == 2:
+            if not app._lane_worker_threads:
                 break
-        assert app._lane_labels == ["main", "other"] and not app._stopping and not app._busy_lanes
+        assert app._lane_labels == ["main", "other"] and not app._busy_lanes and not app._lane_worker_threads
 
     _tui(monkeypatch, tmp_path, body)
 

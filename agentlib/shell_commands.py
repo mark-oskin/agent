@@ -60,7 +60,7 @@ def cmd_shell(session: Any, line: str) -> str:
         login = shells_mod.parse_ssh_login(shlex.join(["ssh", *rest]))
         if login is None:
             return "/shell ssh: give a host and nothing to run there, e.g. /shell ssh me@host"
-        return session._connect_shell(login, name).replace("Command error: ", "/shell ssh: ")
+        return session._connect_shell(login, name, managed=True).replace("Command error: ", "/shell ssh: ")
 
     if verb == "new":
         name = shells_mod.clean_name(rest[0]) if rest else ""
@@ -93,7 +93,7 @@ def cmd_shell(session: Any, line: str) -> str:
         if sh.remote:
             ssh_args = list(sh.ssh_args or [])
             shells.close(name)
-            return session._connect_shell(ssh_args, name).replace("Command error: ", "/shell restart: ")
+            return session._connect_shell(ssh_args, name, managed=sh.managed).replace("Command error: ", "/shell restart: ")
         shells.close(name)
         if name != shells_mod.MAIN:
             err = shells.open_local(name)
