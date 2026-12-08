@@ -32,7 +32,7 @@ def run_interactive_repl_loop(
     repl_read_line: Callable[..., Any],
     flush_repl_history: Callable[[], None],
     agent_progress: Callable[[str], None],
-    prompt: str = "> ",
+    prompt: object = "> ",
     max_input_bytes: int,
     repl_commit_input_history: Optional[Callable[[str], None]] = None,
 ) -> None:
@@ -42,7 +42,7 @@ def run_interactive_repl_loop(
         try:
             block = read_repl_lines_until_balanced_triple_double_quotes(
                 repl_read_line,
-                first_prompt=prompt,
+                first_prompt=prompt() if callable(prompt) else prompt,
                 continuation_prompt="... ",
                 max_bytes=max_input_bytes,
                 repl_commit_history=repl_commit_input_history,

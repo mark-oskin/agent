@@ -94,6 +94,7 @@ def _handle_clear(session: "AgentSession", _line: str) -> "SessionLineResult":
     from agentlib.session import SessionLineResult
 
     session.messages.clear()
+    session.history_clear()
     session.repl_last_user_query = None
     session.repl_last_assistant_answer = None
     return session._emit_repl_command_text(
@@ -103,7 +104,8 @@ def _handle_clear(session: "AgentSession", _line: str) -> "SessionLineResult":
 
 def _handle_usage(session: "AgentSession", _line: str) -> "SessionLineResult":
     text = session._format_last_ollama_usage_for_repl()
-    return session._emit_repl_command_text(text.strip() if text.strip() else "No data available.")
+    text = session.context_usage_line() + "\n" + (text.strip() if text.strip() else "No data available.")
+    return session._emit_repl_command_text(text)
 
 
 def _handle_list(session: "AgentSession", _line: str) -> "SessionLineResult":

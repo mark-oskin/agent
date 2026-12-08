@@ -51,7 +51,8 @@ When the model runs a bare `ssh HOST` (no command after the host), a shell is op
 
 - **Keys only.** The login must work without a prompt: a key in your ssh agent or `~/.ssh/config`. A password or passphrase prompt fails at once with ssh's message.
 - **The host must be known.** A host you have never connected to is refused. Connect once by hand in a terminal to accept its key.
-- **File tools stay on this computer.** `read_file`, `edit_file` and the others do not reach the host. Every result from a remote shell says so, and the model is told to use shell commands (`cat`, `sed`) for files there.
+- **You can see where the shell is.** While it is on another computer, `agent_tui` shows `shell on HOST` in the top bar and the plain REPL prompt becomes `[HOST] > `.
+- **File tools stay on this computer.** `read_file`, `edit_file` and the others do not reach the host. While the shell is remote, a file tool that fails says so and points at `run_command`, and one that writes says the change was made on this computer. Every result from a remote shell says so, and the model is told to use shell commands (`cat`, `sed`) for files there.
 - **`/cd DIR`** changes the directory on the host while a remote shell is current.
 - **A timeout closes the connection.** A command cannot be interrupted over the link, so the shell is dropped and commands run on this computer again. The command may still be running on the host.
 - `ssh HOST COMMAND` (with something to run) is an ordinary one-off command and opens nothing. Asking only for a shell (`ssh HOST -t bash`) counts as a login.

@@ -1,0 +1,255 @@
+"""Context-size clamp, /quit scope, auto_save and --resume, remote-shell notes, /usage, --config."""
+
+import asyncio
+import json
+import os
+import threading
+
+import pytest
+
+from agentlib import prefs
+from agentlib import session_file as SF
+from tests.test_shells import FAKE_SSH, fake_ssh  # noqa: F401  (fixture)
+
+
+@pytest.fixture
+def home(tmp_path, monkeypatch):
+    monkeypatch.setenv("HOME", str(tmp_path))
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setattr(SF, "_autosave_rotated", False)
+    return tmp_path
+
+
+def _new():
+    from agentlib.embedding import build_embedded_session
+
+    return build_embedded_session(verbose=0)
+
+
+def _messages(path, saved, i):
+    return SF.load_conversation(str(path), saved["agents"][i])[0]
+
+
+def _out(sess, line):
+    return str(sess.execute_line(line).get("output") or "")
+
+
+# --- 1: a context size larger than the model has ---------------------------------------------
+
+
+def test_an_explicit_context_size_is_held_to_the_models_limit(home, monkeypatch):
+    from agentlib.sink import emit_sink_scope
+
+    app, _sess = _new()
+    monkeypatch.setattr(app, "detect_ollama_model_context", lambda m: (32768, 0))
+    said = []
+    with emit_sink_scope(said.append):
+        app.settings.set_from_text("ollama_context_tokens", "1048576")
+        assert app.context_window(None) == (32768, 32768)
+        assert app.context_window(None) == (32768, 32768)
+        warnings = [e["text"] for e in said if e.get("type") == "warning"]
+        assert len(warnings) == 1  # said once, not on every request
+        assert "ollama_context_tokens is 1048576" in warnings[0] and "32768" in warnings[0]
+        # Smaller than the model has: the user's choice stands.
+        app.settings.set_from_text("ollama_context_tokens", "8192")
+        assert app.context_window(None) == (8192, 8192)
+        # The all-backends setting is held the same way.
+        app.settings.set_from_text("ollama_context_tokens", "0")
+        app.settings.set_from_text("context_tokens", "999999")
+        assert app.context_window(None) == (32768, 32768)
+    # When the model's limit cannot be read, the setting is taken as given.
+    monkeypatch.setattr(app, "detect_ollama_model_context", lambda m: (0, 0))
+    assert app.context_window(None) == (999999, 999999)
+
+
+# --- 8: /usage ------------------------------------------------------------------------------
+
+
+def test_usage_reports_how_full_the_window_is(home, monkeypatch):
+    from agentlib.session_context import session_scope
+
+    app, sess = _new()
+    monkeypatch.setattr(app, "detect_ollama_model_context", lambda m: (65536, 0))
+    app.context_window(None)
+    sess.messages = [{"role": "user", "content": "hi"}]
+    with session_scope(sess):
+        app._note_conversation_usage({"prompt_eval_count": 6000, "eval_count": 554}, sess.primary_profile)
+    assert sess.context_usage_line() == "Context: 6,554 of 65,536 tokens used (10%, as the model last reported)."
+    assert _out(sess, "/usage").startswith("Context: 6,554 of 65,536 tokens used")
+    _out(sess, "/clear")
+    assert sess.context_usage_line() == "Context: 0 of 65,536 tokens used (0%, estimated)."
+
+
+# --- 7: the shell is on another computer -----------------------------------------------------
+
+
+def test_file_tools_say_which_computer_while_the_shell_is_remote(home, fake_ssh):  # noqa: F811
+    from agentlib.app import _repl_prompt
+
+    _app, sess = _new()
+    try:
+        assert _repl_prompt(sess) == "> "
+        plain = sess._session_read_file("/no/such/file.txt")
+        assert plain.startswith("Read error:") and "run_command" not in plain
+
+        assert "me@buildbox" in sess._tool_run_command("ssh me@buildbox")
+        assert _repl_prompt(sess) == "[me@buildbox] > "
+        missing = sess._session_read_file("/srv/app/config.yml")
+        assert missing.startswith("Read error:")
+        assert "The shell is connected to me@buildbox" in missing and "use run_command" in missing
+        wrote = sess._session_write_file("note.txt", "hello")
+        assert wrote.endswith("(This was on this computer, not on me@buildbox.)")
+        assert (home / "note.txt").read_text() == "hello"
+        # A read that works is the file's text and nothing else.
+        assert "me@buildbox" not in sess._session_read_file("note.txt")
+    finally:
+        sess.shells.close_all()
+
+
+# --- 6: auto_save ---------------------------------------------------------------------------
+
+
+def test_auto_save_is_off_unless_asked_for_and_keeps_the_previous_run(home, monkeypatch):
+    from agentlib.session import AgentSession
+
+    def fake_line(self, line, *, emit=None):
+        self.messages.append({"role": "user", "content": line})
+        self.messages.append({"role": "assistant", "content": "ok: " + line})
+        return {"type": "turn", "quit": False, "answer": "ok: " + line}
+
+    app, sess = _new()
+    monkeypatch.setattr(AgentSession, "_execute_line", fake_line)
+    auto = home / ".agent_sessions" / "autosave.json"
+    sess.execute_line("first")
+    assert not auto.exists()  # off by default
+
+    app.settings.set_from_text("auto_save", "on")
+    (home / ".agent_sessions").mkdir(exist_ok=True)
+    auto.write_text(json.dumps({"kind": SF.KIND, "version": 1, "agents": [{"name": "old", "messages": []}]}))
+    sess.execute_line("second")
+    saved = json.loads(auto.read_text())
+    assert _messages(auto, saved, 0)[-1]["content"] == "ok: second"
+    # What the last run left is kept once, not overwritten by this run's first save.
+    previous = json.loads((home / ".agent_sessions" / "autosave-previous.json").read_text())
+    assert previous["agents"][0]["name"] == "old"
+    sess.execute_line("third")
+    assert json.loads((home / ".agent_sessions" / "autosave-previous.json").read_text())["agents"][0]["name"] == "old"
+    assert len(_messages(auto, json.loads(auto.read_text()), 0)) == 6
+
+
+def _tui_run(body, **kw):
+    pytest.importorskip("textual")
+    import agent_tui
+
+    async def run():
+        app = agent_tui.AgentTuiApp(agent_specs=kw.pop("agents", ["main", "other"]), **kw)
+        async with app.run_test(size=(100, 30)) as pilot:
+            await pilot.pause()
+            await body(app, pilot)
+
+    asyncio.run(run())
+
+
+async def _idle(app, pilot, tries=300):
+    for _ in range(tries):
+        await pilot.pause(0.02)
+        q = app._auto_save_queue
+        if not app._busy_lanes and (q is None or q.unfinished_tasks == 0):
+            return
+    raise AssertionError("still busy")
+
+
+def _stub_turns(monkeypatch):
+    from agentlib.session import AgentSession
+
+    real = AgentSession._execute_line
+
+    def fake_line(self, line, *, emit=None):
+        if line.startswith("/session") or line.startswith("/set"):
+            return real(self, line, emit=emit)
+        if line.strip() == "/quit":
+            return {"type": "command", "quit": True}
+        self.messages.append({"role": "user", "content": line})
+        self.messages.append({"role": "assistant", "content": "ok: " + line})
+        return {"type": "turn", "quit": False, "answer": "ok: " + line}
+
+    monkeypatch.setattr(AgentSession, "_execute_line", fake_line)
+
+
+def test_tui_auto_save_and_resume(home, monkeypatch):
+    _stub_turns(monkeypatch)
+    auto = home / ".agent_sessions" / "autosave.json"
+
+    async def first_run(app, pilot):
+        app._run_line(0, "hello")
+        await _idle(app, pilot)
+        assert not auto.exists()
+        app._embed_app.settings.set_from_text("auto_save", "on")
+        app._run_line(1, "work on the parser")
+        await _idle(app, pilot)
+        saved = json.loads(auto.read_text())
+        assert [a["name"] for a in saved["agents"]] == ["main", "other"]
+        assert _messages(auto, saved, 1)[-1]["content"] == "ok: work on the parser"
+
+    _tui_run(first_run)
+
+    async def resumed(app, pilot):
+        await _idle(app, pilot)
+        await pilot.pause(0.2)
+        await _idle(app, pilot)
+        assert app._lane_labels == ["main", "other"]
+        assert app._sessions[1].messages[-1]["content"] == "ok: work on the parser"
+        assert app._sessions[0].messages[-1]["content"] == "ok: hello"
+
+    monkeypatch.setattr(SF, "_autosave_rotated", False)
+    _tui_run(resumed, agents=["main"], resume=True)
+
+    async def nothing_to_resume(app, pilot):
+        await pilot.pause(0.2)
+        text = " ".join(str(getattr(l, "text", l)) for l in app._chat_logs[0].lines)
+        assert "--resume: no automatic save" in text
+
+    auto.unlink()
+    _tui_run(nothing_to_resume, agents=["main"], resume=True)
+
+
+# --- 3: /quit ---------------------------------------------------------------------------------
+
+
+def test_tui_quit_sent_to_an_agent_closes_only_that_agent(home, monkeypatch):
+    _stub_turns(monkeypatch)
+    exits = []
+
+    async def body(app, pilot):
+        monkeypatch.setattr(type(app), "exit", lambda self, *a, **k: exits.append(1))
+        # Arriving from elsewhere (another agent, /send, a schedule): that agent closes.
+        app._run_line(1, "/quit")
+        await _idle(app, pilot)
+        await pilot.pause(0.1)
+        assert app._lane_labels == ["main"] and not exits
+        # Typed at the prompt: the program quits.
+        app._run_line(0, "/quit", typed=True)
+        await _idle(app, pilot)
+        assert exits == [1]
+
+    _tui_run(body)
+
+
+# --- --config -----------------------------------------------------------------------------------
+
+
+def test_tui_config_flag_picks_the_settings_file(home, monkeypatch):
+    pytest.importorskip("textual")
+    import agent_tui
+
+    seen = {}
+    monkeypatch.setattr(agent_tui.AgentTuiApp, "run", lambda self: seen.setdefault("path", prefs.agent_prefs_path()))
+    monkeypatch.setattr("agentlib.terminal_colors.query_terminal_colors", lambda: {})
+    custom = home / "work.json"
+    try:
+        assert agent_tui.main(["--config", str(custom)]) == 0
+        assert seen["path"] == str(custom)
+        with pytest.raises(SystemExit):
+            agent_tui.main(["--config", ""])
+    finally:
+        prefs.set_agent_prefs_path_override(None)

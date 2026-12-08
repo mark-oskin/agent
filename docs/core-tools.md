@@ -46,7 +46,7 @@ What the model is told about each core tool comes from two places: the descripti
 
 One tool result is capped at about a quarter of the model's context window (and never above `ollama.tool_output_max` characters). `read_file` pages within that budget; other tools are cut with a note saying how much was left out.
 
-For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting (`ollama_context_tokens` at 0) it asks for the model's whole limit. A large window uses more memory and makes long prompts slower; to ask for less set `ollama_context_tokens` (for example `/set ollama_context_tokens 32768`). A `num_ctx` in the Modelfile or in the primary request options is respected as is.
+For local Ollama models the agent reads the model's context limit from Ollama and sends `num_ctx` on every request, so the window the agent budgets for is the window the model really has. Without a setting (`ollama_context_tokens` at 0) it asks for the model's whole limit. A large window uses more memory and makes long prompts slower; to ask for less set `ollama_context_tokens` (for example `/set ollama_context_tokens 32768`). A `num_ctx` in the Modelfile or in the primary request options is respected as is. A size larger than the model has is held to the model's limit, with a warning, because asking for more gains nothing and makes the agent summarise too late.
 
 ## Web page text
 

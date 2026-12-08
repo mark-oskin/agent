@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import copy
 import datetime
 import hashlib
@@ -247,6 +248,16 @@ class AgentSession:
         import threading as _threading
 
         self._line_lock = _threading.RLock()
+        # Everything said and done, in order; never shortened by compaction. ``messages`` is
+        # what the model is sent. ``_history_mark`` counts the messages already in the history.
+        self.history: list = []
+        self._history_mark = 0
+        # The context is ``messages[:_ctx_base_len]`` (what the last compaction or load left)
+        # followed by the messages recorded since, which are ``history[_ctx_base_hist:]``.
+        # ``_ctx_gen`` changes whenever that first part does, so a save knows to rewrite it.
+        self._ctx_base_len = 0
+        self._ctx_base_hist = 0
+        self._ctx_gen = 0
         # How a scheduled line reaches this session (agentlib/scheduler.py). Hosts replace it.
         self.deliver_scheduled: Callable[[str], None] = self._deliver_scheduled_default
         self.shells = ShellSet(lambda: self.session_cwd, self._set_session_cwd)
@@ -366,13 +377,13 @@ class AgentSession:
         )
 
     def _session_write_file(self, path: object, content: object) -> str:
-        return tool_builtins.write_file(self._resolve_session_path(path), content)
+        return self._remote_note(tool_builtins.write_file(self._resolve_session_path(path), content), changed=True)
 
     def _session_read_file(self, path: object, *args, **kwargs) -> str:
-        return tool_builtins.read_file(self._resolve_session_path(path), *args, **kwargs)
+        return self._remote_note(tool_builtins.read_file(self._resolve_session_path(path), *args, **kwargs), changed=False)
 
     def _session_edit_file(self, path: object, *args, **kwargs) -> str:
-        return tool_builtins.edit_file(self._resolve_session_path(path), *args, **kwargs)
+        return self._remote_note(tool_builtins.edit_file(self._resolve_session_path(path), *args, **kwargs), changed=True)
 
     def _session_grep(
         self,
@@ -385,27 +396,21 @@ class AgentSession:
     ) -> str:
         raw_path = self._conversation_turn_deps.scalar_to_str(path, ".") or "."
         resolved = self._resolve_session_path(raw_path)
-        return tool_builtins.grep(
-            pattern,
-            resolved,
-            glob_pattern,
-            max_matches,
-            max_files,
-            ignore_case,
+        return self._remote_note(
+            tool_builtins.grep(pattern, resolved, glob_pattern, max_matches, max_files, ignore_case),
+            changed=False,
         )
 
     def _session_list_directory(self, path: object) -> str:
-        return tool_builtins.list_directory(self._resolve_session_path(path))
+        return self._remote_note(tool_builtins.list_directory(self._resolve_session_path(path)), changed=False)
 
     def _session_download_file(self, url: object, path: object) -> str:
-        return tool_builtins.download_file(url, self._resolve_session_path(path))
+        return self._remote_note(tool_builtins.download_file(url, self._resolve_session_path(path)), changed=True)
 
     def _session_replace_text(self, path: object, pattern: object, replacement: object, replace_all: object = True) -> str:
-        return tool_builtins.replace_text(
-            self._resolve_session_path(path),
-            pattern,
-            replacement,
-            replace_all,
+        return self._remote_note(
+            tool_builtins.replace_text(self._resolve_session_path(path), pattern, replacement, replace_all),
+            changed=True,
         )
 
     def _execute_slash_command_line_for_tool(self, line: str) -> dict:
@@ -470,6 +475,15 @@ class AgentSession:
         forks do not overwrite the parent's context auto-save file (``/context start_log``).
         """
         self.messages = copy.deepcopy(parent.messages)
+        try:
+            parent.history_sync()
+        except Exception:
+            pass
+        self.history = copy.deepcopy(getattr(parent, "history", []))
+        self._history_mark = len(self.messages)
+        self._ctx_base_len = int(getattr(parent, "_ctx_base_len", 0))
+        self._ctx_base_hist = int(getattr(parent, "_ctx_base_hist", 0))
+        self._ctx_gen = 0
         self.enabled_tools = set(parent.enabled_tools)
         self.enabled_toolsets = set(parent.enabled_toolsets)
         self.mcp_tools_opt_out = bool(getattr(parent, "mcp_tools_opt_out", False))
@@ -499,6 +513,97 @@ class AgentSession:
         self.python_delegate_line = getattr(parent, "python_delegate_line", None)
         self.python_enqueue_line = getattr(parent, "python_enqueue_line", None)
         self.python_host_command = getattr(parent, "python_host_command", None)
+
+    # --- history: the full record, apart from the context the model is sent ---
+
+    COMPACTED_NOTE = "(Older messages were summarised here to fit the model's context window.)"
+
+    def history_sync(self) -> None:
+        """Add the messages that are new since the last call to the history."""
+        import time as _time
+
+        msgs = self.messages
+        if int(self._history_mark) > len(msgs):
+            # Shortened by something that did not say so: what is there now is the context.
+            self._history_mark = len(msgs)
+            self._context_base_is_now()
+        mark = int(self._history_mark)
+        now = _time.time()
+        for m in msgs[mark:]:
+            if isinstance(m, dict):
+                self.history.append({**m, "time": now})
+        self._history_mark = len(msgs)
+
+    def history_compacted(self) -> None:
+        """The context was just replaced by a shorter one: what it holds now is not new."""
+        import time as _time
+
+        self.history.append({"role": "note", "content": self.COMPACTED_NOTE, "time": _time.time()})
+        self._history_mark = len(self.messages)
+        self._context_base_is_now()
+
+    def _context_base_is_now(self) -> None:
+        self._ctx_base_len = len(self.messages)
+        self._ctx_base_hist = len(self.history)
+        self._ctx_gen += 1
+
+    def history_replace(self, entries: list) -> None:
+        """Start the history over from ``entries`` (a loaded conversation, now also the context)."""
+        self.history = [dict(m) for m in entries if isinstance(m, dict)]
+        self._history_mark = len(self.messages)
+        self._ctx_base_len = 0
+        self._ctx_base_hist = 0
+        self._ctx_gen += 1
+
+    def history_clear(self) -> None:
+        self.history = []
+        self._history_mark = len(self.messages)
+        self._context_base_is_now()
+
+    def _auto_save_after_line(self) -> None:
+        """With ``auto_save`` on and no host that saves all its agents: save this session."""
+        if callable(getattr(self, "python_host_command", None)):
+            return  # agent_tui saves every lane itself
+        app = getattr(self, "_host_app", None)
+        if app is None or not self.messages:
+            return
+        from agentlib import session_file as SF
+
+        if not SF.auto_save_on(app.settings):
+            return
+        try:
+            SF.save_autosave("repl", app.settings, [(self, "main")])
+        except Exception:
+            pass  # saving in the background must never break a turn
+
+    def context_usage_line(self) -> str:
+        """One line for ``/usage``: how full the context window is."""
+        used, window, measured = self.context_usage()
+        how = "as the model last reported" if measured else "estimated"
+        if not window:
+            return f"Context: {used:,} tokens used ({how}); window size not known until the first reply."
+        return f"Context: {used:,} of {window:,} tokens used ({round(100 * used / window)}%, {how})."
+
+    def _remote_note(self, result: str, *, changed: bool) -> str:
+        """While the shell is on another computer, say that a file tool worked on this one.
+
+        The model was told so when it connected, but a failed read of a path that exists only
+        on the host, or a write that silently lands here, is where it goes wrong.
+        """
+        try:
+            host = self.shells.remote_host() if self._shells_in_use() else ""
+        except Exception:
+            host = ""
+        if not host or not isinstance(result, str):
+            return result
+        if re.match(r"^[A-Za-z][A-Za-z ]{0,30}error:", result):
+            return (
+                f"{result}\n(The file tools work on this computer. The shell is connected to {host}: "
+                "to reach a file there use run_command, for example cat, ls or grep.)"
+            )
+        if changed:
+            return f"{result}\n(This was on this computer, not on {host}.)"
+        return result
 
     def context_usage(self) -> tuple:
         """``(tokens used, window size or None, measured)`` for this conversation.
@@ -945,6 +1050,7 @@ class AgentSession:
             sink_print_compat("/compact: model returned empty text; history unchanged.")
             return SessionLineResult()
 
+        self.history_sync()  # the history keeps what the context is about to lose
         self.messages.clear()
         self.repl_last_user_query = None
         self.repl_last_assistant_answer = None
@@ -955,6 +1061,7 @@ class AgentSession:
             f"{compressed.strip()}"
         )
         self.messages.append({"role": "system", "content": body})
+        self.history_compacted()
 
         approx1 = approx_message_tokens(self.messages, estimator=est)
         if kind == "max_words":
@@ -1227,10 +1334,12 @@ class AgentSession:
             finally:
                 from agentlib.scheduler import SCHEDULER
 
+                self.history_sync()
                 note = getattr(self, "_context_usage_note", None)
                 if isinstance(note, dict) and note.get("messages") is None:
                     # The measurement stands for the conversation as this line left it.
                     note["messages"] = len(self.messages)
+                self._auto_save_after_line()
                 SCHEDULER.line_finished(self, line)
 
     def _deliver_scheduled_default(self, line: str) -> None:
@@ -2615,6 +2724,7 @@ class AgentSession:
         from agentlib import prompts
 
         self.messages[:] = prompts.normalize_transcript_messages(loaded)
+        self.history_replace(self.messages)
         sink_print_compat(f"Loaded {len(self.messages)} message(s) from {path!r}.")
         return SessionLineResult()
 

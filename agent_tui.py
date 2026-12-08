@@ -574,6 +574,7 @@ class AgentTuiApp(App[None]):
         *,
         verbose: int = 0,
         agent_specs: Optional[List[str]] = None,
+        resume: bool = False,
         debug_llm_log_path: Optional[str] = None,
         theme: str = "terminal",
         terminal_colors: Optional[dict] = None,
@@ -599,6 +600,10 @@ class AgentTuiApp(App[None]):
         self._ended_answers: Dict[str, str] = {}
         self._lane_turn_queues: Dict[int, List[str]] = {}
         self._widget_serial = 0
+        self._auto_save_queue = None
+        self._resume_on_start = bool(resume)
+        # id(session) -> turn number of the line the user last typed into that agent's prompt.
+        self._typed_turn: Dict[int, int] = {}
         self._active_lane = 0
         self._sessions: List = []
         self._embed_app = None
@@ -779,6 +784,8 @@ class AgentTuiApp(App[None]):
         for i in range(self._n):
             self._refresh_sidebar_lane(i)
         self._refresh_header_gen_rate()
+        if self._resume_on_start:
+            self.call_later(self._resume_autosave)
 
     def _lane_matches_startup_disk_sync(self, lane: int) -> bool:
         if lane < 0 or lane >= len(self._lane_labels):
@@ -820,6 +827,7 @@ class AgentTuiApp(App[None]):
         _repl_history_flush_file(app.repl_history_path())
 
     def exit(self, result=None, return_code: int = 0, message=None) -> None:
+        self._auto_save(wait=True)
         self._flush_disk_repl_history()
         if self._embed_app is not None:
             # The UI is going away: late MCP status lines go back to stderr.
@@ -1593,29 +1601,83 @@ class AgentTuiApp(App[None]):
 
     # --- /session save and /session load (agentlib/session_file.py). UI thread. ---
 
+    def _session_save_args(self) -> tuple:
+        """``(agents, keyword arguments)`` for the session file functions: every open agent."""
+        agents = [
+            (sess, self._lane_labels[i]) for i, sess in enumerate(self._sessions) if sess not in self._stopping
+        ]
+        active = self._lane_labels[self._active_lane] if 0 <= self._active_lane < self._n else ""
+        return agents, {"active": active, "extra": {"ended_answers": dict(self._ended_answers)}}
+
+    def _auto_save(self, *, wait: bool = False) -> None:
+        """With the ``auto_save`` setting on: save every agent now (after a turn, and on quit).
+
+        What changed is gathered here, on the UI thread, and written by one writer thread in
+        order. Only new history is appended; nothing large is rewritten (see session_file).
+        """
+        from agentlib import session_file as SF
+
+        app = self._embed_app
+        if app is None or not SF.auto_save_on(app.settings):
+            return
+        if not any(sess.messages for sess in self._sessions):
+            return  # nothing said yet: do not replace the last run's save with an empty one
+        try:
+            SF.rotate_autosave_once()
+            agents, kw = self._session_save_args()
+            busy = [self._sessions[i] for i in self._busy_lanes if 0 <= i < self._n]
+            state, ops = SF.prepare_save(
+                SF.autosave_path(), "tui", app.settings, agents, skip_conversation_of=busy, **kw
+            )
+        except Exception:
+            return
+        if self._auto_save_queue is None:
+            import queue
+
+            self._auto_save_queue = queue.Queue()
+
+            def writer(q=self._auto_save_queue) -> None:
+                while True:
+                    job = q.get()
+                    try:
+                        SF.run_ops(job[1])
+                        SF.write_file(SF.autosave_path(), job[0])
+                    except Exception:
+                        pass
+                    finally:
+                        q.task_done()
+
+            threading.Thread(target=writer, name="agent-autosave", daemon=True).start()
+        self._auto_save_queue.put((state, ops))
+        if wait:
+            self._auto_save_queue.join()
+
+    def _resume_autosave(self) -> None:
+        """``--resume``: load what auto_save last wrote, as ``/session load autosave`` would."""
+        from agentlib import session_file as SF
+
+        path = SF.autosave_path()
+        chat = self._chat_logs[0]
+        if not os.path.isfile(path):
+            chat.write(Text.from_markup(f"[yellow]--resume: no automatic save at {escape(path)}. /set auto_save on keeps one.[/yellow]"))
+            return
+        self._run_line(0, f"/session load {SF.AUTOSAVE_NAME}")
+
     def _session_save(self, path: str, caller) -> dict:
         from agentlib import session_file as SF
 
-        agents, parts, mid_reply = [], [], []
+        parts, mid_reply = [], []
         for i, sess in enumerate(self._sessions):
             if sess in self._stopping:
                 continue
             label = self._lane_labels[i]
-            agents.append(SF.snapshot_agent(sess, label))
             n = len(sess.messages)
             parts.append(f"{label} ({n} message{'' if n == 1 else 's'})")
             if i in self._busy_lanes and sess is not caller:
                 mid_reply.append(label)
-        active = self._lane_labels[self._active_lane] if 0 <= self._active_lane < self._n else ""
-        data = SF.new_file(
-            "tui",
-            SF.snapshot_settings(self._embed_app.settings),
-            agents,
-            active=active,
-            extra={"ended_answers": dict(self._ended_answers)},
-        )
+        agents, kw = self._session_save_args()
         try:
-            SF.write_file(path, data)
+            SF.save_session(path, "tui", self._embed_app.settings, agents, **kw)
         except OSError as e:
             return {"ok": False, "error": f"/session save: {e}", "text": f"/session save: {e}"}
         text = f"Saved {len(agents)} agent{'' if len(agents) == 1 else 's'} to {path}: " + ", ".join(parts) + "."
@@ -1671,10 +1733,10 @@ class AgentTuiApp(App[None]):
                     lines.append(f"{name}: could not be opened")
                     continue
                 lane, sess = made, self._sessions[made]
-            notes = SF.restore_agent(sess, agent)
+            notes = SF.restore_agent(sess, agent, path)
             self._redraw_restored_lane(lane, name, agent)
             self._refresh_sidebar_lane(lane)
-            lines.append(SF.summary_line(name, agent, notes))
+            lines.append(SF.summary_line(name, agent, notes, len(sess.messages)))
             shells.append((sess, agent, name))
         want = str(data.get("active") or "").casefold()
         show = next((i for i, lab in enumerate(self._lane_labels) if lab.casefold() == want), k)
@@ -1685,7 +1747,7 @@ class AgentTuiApp(App[None]):
             lines.append("Settings this version does not have were skipped: " + ", ".join(unknown))
         return {"ok": True, "text": "\n".join(lines), "shells": shells}
 
-    _RESTORE_SHOW_MESSAGES = 30
+    _RESTORE_SHOW_MESSAGES = 200
 
     def _redraw_restored_lane(self, lane: int, name: str, agent: dict) -> None:
         """Replace a pane's contents with the end of the restored conversation."""
@@ -1698,20 +1760,24 @@ class AgentTuiApp(App[None]):
         self._thinking_buf[lane] = ""
         self._thinking_follow[lane] = False
         self._hide_thinking_panel(lane)
+        # From the history, so what was said before a compaction is shown as well.
         said = [
             (m.get("role"), m.get("content"))
-            for m in agent.get("messages") or []
+            for m in self._sessions[lane].history
             if isinstance(m, dict)
-            and m.get("role") in ("user", "assistant")
+            and m.get("role") in ("user", "assistant", "note")
             and isinstance(m.get("content"), str)
             and m["content"].strip()
         ]
         chat.write(Text.from_markup(f"[bold]{escape(name)}[/bold] — [dim]restored from a saved session[/dim]\n"))
         if len(said) > self._RESTORE_SHOW_MESSAGES:
             hidden = len(said) - self._RESTORE_SHOW_MESSAGES
-            chat.write(Text.from_markup(f"[dim]({hidden} earlier messages are in the conversation but not shown)[/dim]\n"))
+            chat.write(Text.from_markup(f"[dim]({hidden} earlier messages are in the history but not shown)[/dim]\n"))
             said = said[-self._RESTORE_SHOW_MESSAGES :]
         for role, content in said:
+            if role == "note":
+                chat.write(Text.from_markup(f"[dim]{escape(content.strip())}[/dim]\n"))
+                continue
             who = "[bold green]You[/bold green]" if role == "user" else "[bold cyan]Assistant[/bold cyan]"
             chat.write(Text.from_markup(f"{who}\n{escape(content.strip())}\n"))
 
@@ -2317,7 +2383,15 @@ class AgentTuiApp(App[None]):
         if ln != self._active_lane:
             return
         self.title = "Agent TUI"
-        self.sub_title = self._context_usage_text(ln)
+        bits = [self._context_usage_text(ln)]
+        try:
+            sess = self._sessions[ln]
+            host = sess.shells.remote_host() if sess._shells_in_use() else ""
+        except Exception:
+            host = ""
+        if host:
+            bits.append(f"shell on {host}")
+        self.sub_title = " · ".join(b for b in bits if b)
         try:
             header = self.query_one("#app_header", Header)
             header_icon = header.query_one(HeaderIcon)
@@ -2560,6 +2634,7 @@ class AgentTuiApp(App[None]):
             if self._stopping:
                 # After this handler: its caller still uses the lane index.
                 self.call_later(self._reap_stopped)
+            self.call_later(self._auto_save)
         self._refresh_sidebar_lane(lane)
         self._sync_prompt_enabled()
 
@@ -2593,13 +2668,17 @@ class AgentTuiApp(App[None]):
         if line.startswith("/fork"):
             self._handle_fork(line)
             return
-        self._run_line(lane, line)
+        self._run_line(lane, line, typed=True)
 
-    def _run_line(self, lane: int, line: str) -> None:
+    def _run_line(self, lane: int, line: str, *, typed: bool = False) -> None:
         turn_seq = self._prepare_turn_ui(lane, line)
         self._set_lane_busy(lane, True)
 
         session = self._sessions[lane]
+        if typed:
+            # What the user typed here may quit the program; /quit arriving any other way
+            # (sent by another agent, a schedule) only closes the agent it reached.
+            self._typed_turn[id(session)] = turn_seq
 
         def worker() -> None:
             # Everything below goes through the session: by the time the turn ends, another
@@ -2646,7 +2725,14 @@ class AgentTuiApp(App[None]):
             return
         try:
             if res.get("quit"):
-                self.exit()
+                sess = self._sessions[lane]
+                if self._typed_turn.get(id(sess)) == turn_seq or self._n <= 1:
+                    self.exit()
+                    return
+                # Sent here by another agent or a schedule: this agent closes, the rest carry on.
+                res = {**res, "quit": False}
+                if sess not in self._stopping:
+                    self._mark_stopping(lane)
                 return
             chat = self._chat_logs[lane]
 
@@ -2708,7 +2794,24 @@ def main(argv: Optional[list[str]] = None) -> int:
         help="Colours: 'terminal' (default) matches the terminal's colour scheme; "
         "or a Textual theme name such as textual-dark, nord, gruvbox, ansi-dark.",
     )
+    p.add_argument(
+        "--config",
+        metavar="PATH",
+        default=None,
+        help="Use PATH as the settings file instead of ~/.agent.json (read at start, written by /save).",
+    )
+    p.add_argument(
+        "--resume",
+        action="store_true",
+        help="Start from the session that the auto_save setting last saved (same as /session load autosave).",
+    )
     args = p.parse_args(argv)
+    if args.config is not None:
+        if not str(args.config).strip():
+            p.error("--config requires a file path.")
+        from agentlib.prefs import set_agent_prefs_path_override
+
+        set_agent_prefs_path_override(args.config)  # before any session reads its settings
     colors = {}
     if args.theme == "terminal":
         from agentlib.terminal_colors import query_terminal_colors
@@ -2720,6 +2823,7 @@ def main(argv: Optional[list[str]] = None) -> int:
         verbose=int(args.verbose),
         agent_specs=args.agents,
         debug_llm_log_path=args.debug_llm_log,
+        resume=bool(args.resume),
     ).run()
     return 0
 

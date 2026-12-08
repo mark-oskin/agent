@@ -56,9 +56,8 @@ def cmd_session(session: Any, line: str) -> str:
         if callable(host):
             res = session.host_ctl("session_save", path)
             return str(res.get("text") or res.get("error") or "/session save: no answer from the host")
-        data = SF.new_file("repl", SF.snapshot_settings(session._host_app.settings), [SF.snapshot_agent(session, "main")])
         try:
-            SF.write_file(path, data)
+            SF.save_session(path, "repl", session._host_app.settings, [(session, "main")])
         except OSError as e:
             return f"/session save: {e}"
         n = len(session.messages)
@@ -84,10 +83,13 @@ def cmd_session(session: Any, line: str) -> str:
     agents = data["agents"]
     first = agents[0]
     unknown = SF.restore_settings(session._host_app.settings, data.get("settings"))
-    notes = SF.restore_agent(session, first)
+    notes = SF.restore_agent(session, first, path)
     notes += SF.restore_extensions(session, first)
     notes += SF.restore_shells(session, first)
-    lines = [f"Loaded {os.path.basename(path)} (saved {data.get('saved_at') or '?'}).", SF.summary_line(str(first.get("name") or "main"), first, notes)]
+    lines = [
+        f"Loaded {os.path.basename(path)} (saved {data.get('saved_at') or '?'}).",
+        SF.summary_line(str(first.get("name") or "main"), first, notes, len(session.messages)),
+    ]
     if len(agents) > 1:
         others = ", ".join(str(a.get("name")) for a in agents[1:])
         lines.append(

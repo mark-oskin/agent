@@ -45,7 +45,7 @@ Two ways to use them:
 - **`agent_ask` and `agent_read` wait up to 300 seconds** by default (`timeout`, at most 1800). After that the helper keeps working and `agent_read` picks up the answer later.
 - **Two agents cannot wait for each other.** If a helper is waiting for an answer from the agent that now asks it something, the ask is refused with an explanation.
 - **An agent can stop any other agent**, including one you opened yourself at startup or with `/fork`, and can close itself with `agent_end`. The last agent left cannot close itself.
-- **A message may be a slash command**, and it runs in the other agent as if typed there. That includes `/quit`, which closes the whole of `agent_tui`, not only that agent.
+- **A message may be a slash command**, and it runs in the other agent as if typed there. That includes `/quit`, which closes that agent only; `/quit` typed at the prompt still quits `agent_tui`.
 
 ---
 

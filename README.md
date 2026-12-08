@@ -110,6 +110,8 @@ uv run --extra tui python agent_tui.py
 uv run --extra tui python agent_tui.py --agent Planner:llama3.2:latest --agent Coder:qwen2.5-coder:latest
 ```
 
+**`--config PATH`** uses PATH as the settings file instead of `~/.agent.json`, as it does for `agent`. **`--resume`** starts from the session the `auto_save` setting last saved (see **[docs/session-save.md](docs/session-save.md)**).
+
 Repeat **`--agent LABEL` or `--agent LABEL:MODEL`** for more lanes. Omit **`:MODEL`** to use your default primary model from prefs.
 
 The TUI takes its colours from your terminal's colour scheme (it asks the terminal at startup). Use **`--theme NAME`** for a fixed Textual theme instead, for example **`--theme textual-dark`** or **`--theme nord`**.
@@ -193,7 +195,7 @@ Pass **`emit=...`** to **`execute_line`** for streaming events (thinking, tool p
 
 ### Context window
 
-The agent can **compact** older transcript turns when a heuristic size threshold is hit. The size counts the system prompt, the tool definitions and the arguments of earlier tool calls as well as the text; very large messages are shortened when there is nothing older to summarise. If a reply is still cut off in the middle of a tool call (Ollama answers 500 "invalid tool call arguments"), the agent summarises and asks once more. Configure it with the `context_tokens`, `context_trigger`, `context_target` and `context_keep_tail` settings, turn it off with `/set context_manager off`, and keep the change with `/save`. Details: **[docs/environment.md](docs/environment.md)**.
+The agent can **compact** older transcript turns when a heuristic size threshold is hit. Compaction shortens only the **context** sent to the model; each agent also keeps a full **history**, which `/session save` stores (see **[docs/session-save.md](docs/session-save.md)**). The size counts the system prompt, the tool definitions and the arguments of earlier tool calls as well as the text; very large messages are shortened when there is nothing older to summarise. If a reply is still cut off in the middle of a tool call (Ollama answers 500 "invalid tool call arguments"), the agent summarises and asks once more. Configure it with the `context_tokens`, `context_trigger`, `context_target` and `context_keep_tail` settings, turn it off with `/set context_manager off`, and keep the change with `/save`. Details: **[docs/environment.md](docs/environment.md)**.
 
 ### Web search
 

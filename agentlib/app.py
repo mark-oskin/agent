@@ -88,6 +88,15 @@ _MCP_LOCK = threading.RLock()
 _MCP_TICKET_LOCK = threading.Lock()
 
 
+def _repl_prompt(session) -> str:
+    """``> ``, or ``[host] > `` while the session's shell is on another computer."""
+    try:
+        host = session.shells.remote_host() if session._shells_in_use() else ""
+    except Exception:
+        host = ""
+    return f"[{host}] > " if host else "> "
+
+
 @dataclass
 class AgentApp:
     settings: AgentSettings
@@ -217,15 +226,17 @@ class AgentApp:
             ro_ctx = int(ro.get("num_ctx") or 0)
         except (TypeError, ValueError, AttributeError):
             ro_ctx = 0
-        if ro_ctx > 0:
-            return ro_ctx, None
-        if explicit > 0:
-            return explicit, explicit
-        configured = self.settings_get_int(("agent", "ollama_context_tokens"), 0)
-        if configured > 0:
-            return configured, configured
         model = (ollama_model or "").strip() or effective_ollama_model_from_profile(profile, self.ollama_model())
         model_max, modelfile = self.detect_ollama_model_context(model)
+        if ro_ctx > 0:
+            return self._within_model_limit(ro_ctx, model_max, model, "options.num_ctx"), None
+        if explicit > 0:
+            n = self._within_model_limit(explicit, model_max, model, "context_tokens")
+            return n, n
+        configured = self.settings_get_int(("agent", "ollama_context_tokens"), 0)
+        if configured > 0:
+            n = self._within_model_limit(configured, model_max, model, "ollama_context_tokens")
+            return n, n
         if modelfile > 0:
             return modelfile, None
         if model_max > 0:
@@ -561,6 +572,26 @@ class AgentApp:
     def _set_last_ollama_usage(self, usage: Optional[dict]) -> None:
         self._last_ollama_usage = usage
 
+    def _within_model_limit(self, asked: int, model_max: int, model: str, setting: str) -> int:
+        """``asked`` tokens, or the model's own limit when it has less.
+
+        A window larger than the model has does nothing useful: Ollama gives the model's limit
+        anyway, and an agent that believes otherwise summarises too late and gets cut-off replies.
+        """
+        if model_max <= 0 or asked <= model_max:
+            return asked
+        warned = self.__dict__.setdefault("_context_clamp_warned", set())
+        if (model, setting, asked) not in warned:
+            warned.add((model, setting, asked))
+            sink_emit(
+                {
+                    "type": "warning",
+                    "text": f"{setting} is {asked}, but {model} has a context window of {model_max}; "
+                    f"using {model_max}. (/reset {setting} uses each model's own size.)",
+                }
+            )
+        return model_max
+
     def _note_conversation_usage(self, usage: Optional[dict], profile) -> None:
         """Usage of a conversation request (not a summary or routing call): also remembered on
         the session it belongs to, as how full its context window is."""
@@ -584,13 +615,23 @@ class AgentApp:
     def context_window_if_known(self, profile=None) -> Optional[int]:
         """The context window when it can be told without asking Ollama (safe on a UI thread)."""
         hosted = profile is not None and getattr(profile, "backend", "") == "hosted"
-        if not hosted and self.settings_get_int(("agent", "context_tokens"), 0) <= 0:
-            ro = getattr(profile, "request_options", None) or {}
-            if not ro.get("num_ctx") and self.settings_get_int(("agent", "ollama_context_tokens"), 0) <= 0:
-                model = effective_ollama_model_from_profile(profile, self.ollama_model())
-                key = (self.ollama_base_url(), (model or "").strip())
-                if key not in self.__dict__.get("_ollama_context_cache", {}):
-                    return None
+        if not hosted:
+            model = effective_ollama_model_from_profile(profile, self.ollama_model())
+            key = (self.ollama_base_url(), (model or "").strip())
+            if key not in self.__dict__.get("_ollama_context_cache", {}):
+                # The model's limit is not known yet: a size the user set is the best answer.
+                ro = getattr(profile, "request_options", None) or {}
+                for n in (
+                    ro.get("num_ctx"),
+                    self.settings_get_int(("agent", "context_tokens"), 0),
+                    self.settings_get_int(("agent", "ollama_context_tokens"), 0),
+                ):
+                    try:
+                        if int(n or 0) > 0:
+                            return int(n)
+                    except (TypeError, ValueError):
+                        pass
+                return None
         return int(self.context_window(profile)[0])
 
     # --- LLM calls (overridable in tests by monkeypatching these methods) ---
@@ -1503,6 +1544,7 @@ class AgentApp:
             repl_read_line=lambda p, i: self.repl_read_line_in_block(p, i),
             flush_repl_history=self.flush_repl_readline_history,
             agent_progress=self.agent_progress,
+            prompt=lambda: _repl_prompt(session),
             max_input_bytes=self.repl_input_max_bytes(),
             repl_commit_input_history=self.repl_commit_block_readline_history,
         )

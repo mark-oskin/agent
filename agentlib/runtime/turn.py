@@ -351,8 +351,7 @@ def run_agent_conversation_turn(
         overhead_tokens = _prompt_overhead_tokens(
             agent_system_message or "", api_et if native_transport else None, include_second_opinion
         )
-        before = messages
-        messages = _compact(
+        shorter = _compact(
             deps,
             messages,
             user_query=user_query,
@@ -361,14 +360,27 @@ def run_agent_conversation_turn(
             overhead_tokens=overhead_tokens,
             force=force_compact,
         )
-        if messages is not before and messages != before:
+        did_compact = shorter is not messages and shorter != messages
+        if did_compact:
+            # In place: ``messages`` is the session's own list, and the rest of this turn must
+            # land in it. The session's history keeps what the context is about to lose.
+            from agentlib.session_context import current_session
+
+            owner = current_session()
+            if owner is not None and getattr(owner, "messages", None) is not messages:
+                owner = None
+            if owner is not None:
+                owner.history_sync()
+            messages[:] = shorter
+            if owner is not None:
+                owner.history_compacted()
             sink_emit(
                 {
                     "type": "warning",
                     "text": "The conversation was nearing the model's context window; older messages were summarised.",
                 }
             )
-        compacted_after_cut_off = force_compact and messages != before
+        compacted_after_cut_off = force_compact and did_compact
         force_compact = False
         api_messages = messages_for_agent_api_call(messages, agent_system_message or "")
         response_text = deps.call_ollama_chat(

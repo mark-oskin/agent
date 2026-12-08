@@ -17,11 +17,14 @@ import json
 import os
 import re
 import shlex
+import shutil
 from typing import Any, Dict, List, Optional, Tuple
 
 VERSION = 1
 KIND = "agent-session"
 DEFAULT_NAME = "default"
+AUTOSAVE_NAME = "autosave"
+AUTOSAVE_PREVIOUS_NAME = "autosave-previous"
 SESSIONS_DIR = "~/.agent_sessions"
 
 _SECRET_KEY_RE = re.compile(r"api_key|token|password|secret", re.I)
@@ -76,6 +79,206 @@ def write_file(path: str, data: dict) -> None:
         os.chmod(path, 0o600)  # conversations are private
     except OSError:
         pass
+
+
+_autosave_rotated = False
+
+
+def autosave_path() -> str:
+    return os.path.join(sessions_dir(), AUTOSAVE_NAME + ".json")
+
+
+def data_dir(path: str) -> str:
+    """Where a session file keeps its conversations: ``NAME.data`` beside ``NAME.json``."""
+    return (path[:-5] if path.lower().endswith(".json") else path) + ".data"
+
+
+def rotate_autosave_once() -> None:
+    """Before the first automatic save of a run: keep what the last run left as
+    ``autosave-previous``, so starting a new conversation does not destroy the one before."""
+    global _autosave_rotated
+    if _autosave_rotated:
+        return
+    _autosave_rotated = True
+    path = autosave_path()
+    if not os.path.isfile(path):
+        return
+    prev = os.path.join(sessions_dir(), AUTOSAVE_PREVIOUS_NAME + ".json")
+    try:
+        shutil.rmtree(data_dir(prev), ignore_errors=True)
+        os.replace(path, prev)
+        if os.path.isdir(data_dir(path)):
+            os.replace(data_dir(path), data_dir(prev))
+    except OSError:
+        pass
+
+
+# --- conversations: an append-only history, and the part of the context that is not in it -----
+#
+# A conversation can be megabytes, and a save may happen after every turn. So nothing large
+# is rewritten: new history entries are appended to ``NN-name.history.jsonl``, and what the
+# last compaction left (``NN-name.base.json``) is written only when a compaction happened.
+# The context is that base followed by the history from ``hist_from`` on.
+
+
+def _stem(index: int, name: str) -> str:
+    return f"{index:02d}-" + (re.sub(r"[^A-Za-z0-9_.-]+", "-", name).strip("-") or "agent")
+
+
+def collect_conversation(session: Any, path: str, index: int, name: str, *, full: bool = False):
+    """What must be written to save ``session``'s conversation under session file ``path``.
+
+    Returns ``(pointer, ops)``: ``pointer`` goes into the agent's entry of the state file;
+    ``ops`` are ``(mode, file, payload)`` with mode ``"append"``/``"lines"`` (history entries)
+    or ``"json"``. Reads the session once, so it is safe to call on a UI thread and run the
+    ops elsewhere. Only what changed since the last call for this ``path`` is included,
+    unless ``full``.
+    """
+    ddir = data_dir(path)
+    stem = _stem(index, name)
+    hist_file = os.path.join(ddir, stem + ".history.jsonl")
+    base_file = os.path.join(ddir, stem + ".base.json")
+    history = session.history
+    n = len(history)
+    base_len, hist_from, gen = int(session._ctx_base_len), int(session._ctx_base_hist), int(session._ctx_gen)
+    cache = session.__dict__.setdefault("_save_cache", {}).setdefault((path, stem), {"hist": None, "gen": None})
+    ops: List[tuple] = []
+    known = cache["hist"]
+    if full or known is None or known > n or not os.path.isfile(hist_file):
+        ops.append(("lines", hist_file, list(history[:n])))
+    elif known < n:
+        ops.append(("append", hist_file, list(history[known:n])))
+    if full or cache["gen"] != gen or not os.path.isfile(base_file):
+        ops.append(("json", base_file, list(session.messages[:base_len])))
+    cache["hist"], cache["gen"] = n, gen
+    pointer = {
+        "history_file": os.path.basename(hist_file),
+        "base_file": os.path.basename(base_file),
+        "hist_from": min(hist_from, n),
+        "hist_len": n,
+    }
+    return pointer, ops
+
+
+def run_ops(ops: List[tuple]) -> None:
+    for mode, file, payload in ops:
+        os.makedirs(os.path.dirname(file), exist_ok=True)
+        if mode == "json":
+            tmp = file + ".tmp"
+            with open(tmp, "w", encoding="utf-8") as f:
+                json.dump(payload, f, ensure_ascii=False, default=str)
+            os.replace(tmp, file)
+        else:
+            with open(file, "a" if mode == "append" else "w", encoding="utf-8") as f:
+                for entry in payload:
+                    f.write(json.dumps(entry, ensure_ascii=False, default=str) + "\n")
+        try:
+            os.chmod(file, 0o600)
+        except OSError:
+            pass
+
+
+def prepare_save(
+    path: str,
+    host: str,
+    settings: Any,
+    agents: List[tuple],
+    *,
+    active: str = "",
+    extra: Optional[dict] = None,
+    full: bool = False,
+    skip_conversation_of: Any = (),
+):
+    """``(state, ops)`` for saving ``agents`` (``(session, name)`` pairs) to ``path``.
+
+    A session in ``skip_conversation_of`` (one in the middle of a turn) keeps the pointer of
+    its last save, so its files are not touched while it is writing to its conversation.
+    """
+    entries, ops = [], []
+    for i, (sess, name) in enumerate(agents):
+        entry = snapshot_agent(sess, name)
+        last = sess.__dict__.setdefault("_save_pointer", {})
+        if sess in skip_conversation_of and (path, i, name) in last:
+            pointer = last[(path, i, name)]
+        else:
+            sess.history_sync()
+            pointer, more = collect_conversation(sess, path, i, name, full=full)
+            ops.extend(more)
+            last.clear()
+            last[(path, i, name)] = pointer
+        entry["conversation"] = pointer
+        entries.append(entry)
+    return new_file(host, snapshot_settings(settings), entries, active=active, extra=extra), ops
+
+
+def save_session(path: str, host: str, settings: Any, agents: List[tuple], **kw) -> dict:
+    """Save now, writing every conversation file whole (``/session save``)."""
+    state, ops = prepare_save(path, host, settings, agents, full=True, **kw)
+    keep = {os.path.basename(f) for _m, f, _p in ops}
+    ddir = data_dir(path)
+    if os.path.isdir(ddir):
+        for old in os.listdir(ddir):  # files of agents that are no longer part of the session
+            if old not in keep and old.endswith((".history.jsonl", ".base.json")):
+                try:
+                    os.remove(os.path.join(ddir, old))
+                except OSError:
+                    pass
+    run_ops(ops)
+    write_file(path, state)
+    return state
+
+
+def save_autosave(host: str, settings: Any, agents: List[tuple], **kw) -> None:
+    """The automatic save, done here and now (the plain REPL, and on quit)."""
+    rotate_autosave_once()
+    state, ops = prepare_save(autosave_path(), host, settings, agents, **kw)
+    run_ops(ops)
+    write_file(autosave_path(), state)
+
+
+def load_conversation(path: str, agent: dict) -> Tuple[list, list, int]:
+    """``(messages, history, base_len)`` of a saved agent."""
+    if isinstance(agent.get("messages"), list):  # a file from before conversations had their own files
+        msgs = copy.deepcopy(agent["messages"])
+        return msgs, [dict(m) for m in msgs if isinstance(m, dict)], 0
+    ptr = agent.get("conversation") if isinstance(agent.get("conversation"), dict) else {}
+    ddir = data_dir(path)
+    history: list = []
+    try:
+        with open(os.path.join(ddir, str(ptr.get("history_file") or "")), "r", encoding="utf-8") as f:
+            for line in f:
+                line = line.strip()
+                if not line:
+                    continue
+                try:
+                    entry = json.loads(line)
+                except ValueError:
+                    continue  # a line cut short by a crash mid-write
+                if isinstance(entry, dict):
+                    history.append(entry)
+    except OSError:
+        pass
+    history = history[: int(ptr.get("hist_len") or len(history))]
+    base: list = []
+    try:
+        with open(os.path.join(ddir, str(ptr.get("base_file") or "")), "r", encoding="utf-8") as f:
+            loaded = json.load(f)
+        base = [m for m in loaded if isinstance(m, dict)] if isinstance(loaded, list) else []
+    except (OSError, ValueError):
+        pass
+    tail = [
+        {k: v for k, v in e.items() if k != "time"}
+        for e in history[int(ptr.get("hist_from") or 0) :]
+        if e.get("role") != "note"
+    ]
+    return base + tail, history, len(base)
+
+
+def auto_save_on(settings: Any) -> bool:
+    try:
+        return bool(settings.get_bool(("agent", "auto_save"), False))
+    except Exception:
+        return False
 
 
 def read_file(path: str) -> Tuple[Optional[dict], str]:
@@ -167,6 +370,7 @@ def _profile_in(session: Any, data: object, current: Any) -> Any:
 
 
 def snapshot_agent(session: Any, name: str) -> dict:
+    """Everything about an agent except its conversation (see :func:`collect_conversation`)."""
     from agentlib.scheduler import SCHEDULER
 
     shells = []
@@ -184,7 +388,6 @@ def snapshot_agent(session: Any, name: str) -> dict:
     explicit = bool(getattr(session, "_system_prompt_explicit", False))
     return {
         "name": name,
-        "messages": copy.deepcopy(session.messages),
         "cwd": session.session_cwd,
         "primary_llm": _profile_out(session.primary_profile),
         "reviewer_llm": _profile_out(session.reviewer_hosted_profile),
@@ -218,15 +421,23 @@ def snapshot_agent(session: Any, name: str) -> dict:
     }
 
 
-def restore_agent(session: Any, data: dict) -> List[str]:
+def restore_agent(session: Any, data: dict, path: str = "") -> List[str]:
     """Put a saved agent's state into ``session``. Returns notes for the user.
 
     Shells and extensions are separate (:func:`restore_shells`, :func:`restore_extensions`): they
     run commands, which a host must not do on its UI thread.
     """
     notes: List[str] = []
-    msgs = data.get("messages")
-    session.messages = copy.deepcopy(msgs) if isinstance(msgs, list) else []
+    messages, history, base_len = load_conversation(path, data)
+    session.messages = messages
+    session.history = history
+    session._history_mark = len(messages)
+    session._ctx_base_len = base_len
+    session._ctx_base_hist = len(history) - (len(messages) - base_len)
+    session._ctx_gen = int(getattr(session, "_ctx_gen", 0)) + 1
+    session.__dict__.pop("_save_cache", None)
+    session.__dict__.pop("_save_pointer", None)
+    session.__dict__.pop("_context_usage_note", None)
     cwd = str(data.get("cwd") or "")
     if cwd and os.path.isdir(cwd):
         session.session_cwd = cwd
@@ -366,7 +577,6 @@ def restore_shells(session: Any, data: dict) -> List[str]:
     return notes
 
 
-def summary_line(name: str, data: dict, notes: List[str]) -> str:
-    n = len(data.get("messages") or [])
+def summary_line(name: str, data: dict, notes: List[str], n: int = 0) -> str:
     line = f"{name}: {n} message{'' if n == 1 else 's'}, in {data.get('cwd') or '?'}"
     return line + "".join(f"\n    {note}" for note in notes)
