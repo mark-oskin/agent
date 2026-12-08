@@ -239,6 +239,39 @@ def _transcript_append_tool_result(
         messages.append({"role": "user", "content": user_message_content})
 
 
+def _reply_was_cut_off(err: object) -> bool:
+    """The server could not read the model's tool call because the reply ended early."""
+    low = str(err or "").lower()
+    return "invalid tool call arguments" in low or (
+        "tool call" in low and ("unexpected end of json" in low or "failed to parse" in low)
+    )
+
+
+def _prompt_overhead_tokens(system_message: str, native_tools, include_second_opinion: bool) -> int:
+    """Rough size of what is sent besides the messages: system prompt and tool definitions."""
+    chars = len(system_message or "")
+    if native_tools is not None:
+        try:
+            import json as _json
+
+            from agentlib.llm.tool_schemas import ollama_tools_for_enabled
+
+            chars += len(
+                _json.dumps(ollama_tools_for_enabled(native_tools, include_second_opinion=include_second_opinion))
+            )
+        except Exception:
+            pass
+    return int(chars / 3.2)
+
+
+def _compact(deps: ConversationTurnDeps, messages: list, *, overhead_tokens: int, force: bool, **kw) -> list:
+    """``deps.maybe_compact_context_window``; hosts that replaced it may take only the old arguments."""
+    try:
+        return deps.maybe_compact_context_window(messages, overhead_tokens=overhead_tokens, force=force, **kw)
+    except TypeError:
+        return deps.maybe_compact_context_window(messages, **kw)
+
+
 def run_agent_conversation_turn(
     messages: list,
     user_query: str,
@@ -307,18 +340,37 @@ def run_agent_conversation_turn(
         second_opinion_enabled
         or deps.hosted_review_ready(cloud_ai_enabled, reviewer_hosted_profile)
     )
+    cut_off_replies = 0
+    force_compact = False
     for _ in range(step_limit):
-        messages = deps.maybe_compact_context_window(
+        native_transport = tool_transport_uses_native(
+            tool_call_mode=tool_call_mode, primary_profile=primary_profile
+        )
+        api_et = frozenset(set(et) | {SECOND_OPINION_TOOL_ID}) if include_second_opinion else et
+        # The system prompt and the tool definitions take part of the window as well.
+        overhead_tokens = _prompt_overhead_tokens(
+            agent_system_message or "", api_et if native_transport else None, include_second_opinion
+        )
+        before = messages
+        messages = _compact(
+            deps,
             messages,
             user_query=user_query,
             primary_profile=primary_profile,
             verbose=verbose,
+            overhead_tokens=overhead_tokens,
+            force=force_compact,
         )
-        native_transport = tool_transport_uses_native(
-            tool_call_mode=tool_call_mode, primary_profile=primary_profile
-        )
+        if messages is not before and messages != before:
+            sink_emit(
+                {
+                    "type": "warning",
+                    "text": "The conversation was nearing the model's context window; older messages were summarised.",
+                }
+            )
+        compacted_after_cut_off = force_compact and messages != before
+        force_compact = False
         api_messages = messages_for_agent_api_call(messages, agent_system_message or "")
-        api_et = frozenset(set(et) | {SECOND_OPINION_TOOL_ID}) if include_second_opinion else et
         response_text = deps.call_ollama_chat(
             api_messages,
             primary_profile,
@@ -630,7 +682,32 @@ def run_agent_conversation_turn(
             final_answer = ans_out if isinstance(ans_out, str) else str(ans_out)
             answered = True
             break
+        elif action == "error" and _reply_was_cut_off(response_data.get("error")) and cut_off_replies < 1:
+            # The reply stopped in the middle of a tool call: nearly always a full context
+            # window. Make room and ask again, once.
+            cut_off_replies += 1
+            force_compact = True
+            sink_emit(
+                {
+                    "type": "warning",
+                    "text": "The model's reply was cut off in the middle of a tool call (the context window is "
+                    "full). Summarising older messages and trying again.",
+                }
+            )
+            continue
         elif action == "error":
+            if _reply_was_cut_off(response_data.get("error")):
+                response_data = {
+                    **response_data,
+                    "error": (
+                        "The model's reply was cut off in the middle of a tool call, twice. Its context "
+                        "window is full or its reply limit is too low"
+                        + ("" if compacted_after_cut_off else ", and there was nothing left to summarise")
+                        + ". /compact shortens the conversation, /clear starts over, and "
+                        "/set ollama_context_tokens N asks Ollama for a larger window. "
+                        f"(The server said: {response_data.get('error')})"
+                    ),
+                }
             messages.append(
                 assistant_transcript_message(
                     raw_ollama_msg,

@@ -193,7 +193,7 @@ Pass **`emit=...`** to **`execute_line`** for streaming events (thinking, tool p
 
 ### Context window
 
-The agent can **compact** older transcript turns when a heuristic size threshold is hit. Configure it with the `context_tokens`, `context_trigger`, `context_target` and `context_keep_tail` settings, turn it off with `/set context_manager off`, and keep the change with `/save`. Details: **[docs/environment.md](docs/environment.md)**.
+The agent can **compact** older transcript turns when a heuristic size threshold is hit. The size counts the system prompt, the tool definitions and the arguments of earlier tool calls as well as the text; very large messages are shortened when there is nothing older to summarise. If a reply is still cut off in the middle of a tool call (Ollama answers 500 "invalid tool call arguments"), the agent summarises and asks once more. Configure it with the `context_tokens`, `context_trigger`, `context_target` and `context_keep_tail` settings, turn it off with `/set context_manager off`, and keep the change with `/save`. Details: **[docs/environment.md](docs/environment.md)**.
 
 ### Web search
 

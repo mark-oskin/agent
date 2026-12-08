@@ -1387,3 +1387,120 @@ def test_a_failed_model_request_says_what_the_server_said():
     with pytest.raises(requests.HTTPError) as e:
         raise_for_status_with_reason(r)
     assert str(e.value).endswith("the server said: bad key")
+
+
+# --- A full context window -----------------------------------------------------------------
+
+
+def _compact_for_test(msgs, *, limit, summary="SUMMARY", **kw):
+    from agentlib.context.compaction import maybe_compact_context_window
+
+    return maybe_compact_context_window(
+        msgs,
+        user_query="go on",
+        primary_profile=None,
+        verbose=0,
+        context_cfg={"enabled": True, "tokens": limit},
+        settings_get_bool=lambda k, d: d,
+        settings_get_int=lambda k, d: d,
+        call_hosted_chat_plain=lambda *a, **k: summary,
+        call_ollama_plaintext=lambda msgs, model: summary,
+        ollama_model="m",
+        **kw,
+    )
+
+
+def test_the_size_estimate_counts_tool_call_arguments():
+    """A write_file call carries the whole file in its arguments: that is prompt too."""
+    from agentlib.context.compaction import approx_message_tokens
+
+    plain = [{"role": "assistant", "content": ""}]
+    with_call = [
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"function": {"name": "write_file", "arguments": {"path": "a.py", "content": "x" * 9000}}}],
+        }
+    ]
+    assert approx_message_tokens(plain) < 20
+    assert approx_message_tokens(with_call) > 2500
+
+
+def test_the_system_prompt_and_tool_definitions_count_against_the_window():
+    msgs = [{"role": "system", "content": "rules"}]
+    for i in range(20):
+        msgs.append({"role": "user", "content": f"u{i} " + "x" * 400})
+        msgs.append({"role": "assistant", "content": f"a{i} " + "y" * 400})
+    # ~5,500 tokens of messages in a 16k window: fine alone, too much with 10k of tools.
+    assert _compact_for_test(msgs, limit=16000) is msgs
+    out = _compact_for_test(msgs, limit=16000, overhead_tokens=10000)
+    assert len(out) < len(msgs) and any("SUMMARY" in str(m.get("content")) for m in out)
+
+
+def test_a_few_very_large_messages_are_still_brought_under_the_window():
+    """A big file read and a big write: too few messages to summarise the old way."""
+    from agentlib.context.compaction import approx_message_tokens
+
+    big_call = {"function": {"name": "write_file", "arguments": {"path": "a.py", "content": "z" * 40000}}}
+    msgs = [
+        {"role": "system", "content": "rules"},
+        {"role": "user", "content": "fix the file"},
+        {"role": "assistant", "content": "", "tool_calls": [{"function": {"name": "read_file", "arguments": {"path": "a.py"}}}]},
+        {"role": "tool", "content": "line\n" * 12000},
+        {"role": "assistant", "content": "", "tool_calls": [big_call]},
+        {"role": "tool", "content": "Wrote a.py"},
+        {"role": "user", "content": "now edit the last function"},
+    ]
+    assert approx_message_tokens(msgs) > 8000
+    out = _compact_for_test(msgs, limit=8000)
+    assert approx_message_tokens(out) <= 8000 * 0.6
+    assert out[-1] == msgs[-1] and out[0] == msgs[0]  # the request and the rules survive whole
+    assert msgs[3]["content"] == "line\n" * 12000  # the caller's messages are not altered in place
+    # Nothing older to summarise at all: the oversized message itself is shortened, both ends kept.
+    two = [{"role": "system", "content": "rules"}, {"role": "user", "content": "START " + "q" * 60000 + " END"}]
+    out = _compact_for_test(two, limit=8000)
+    assert approx_message_tokens(out) <= 8000 * 0.6 and len(out) == 2
+    text = out[1]["content"]
+    assert text.startswith("START") and text.endswith("END") and "characters removed to fit the context window" in text
+
+
+def test_force_compacts_a_conversation_the_estimate_thought_was_fine():
+    msgs = [{"role": "system", "content": "rules"}]
+    for i in range(10):
+        msgs.append({"role": "user", "content": f"u{i} " + "x" * 200})
+        msgs.append({"role": "assistant", "content": f"a{i} " + "y" * 200})
+    assert _compact_for_test(msgs, limit=100000) is msgs
+    out = _compact_for_test(msgs, limit=100000, force=True)
+    assert len(out) < len(msgs) and any("SUMMARY" in str(m.get("content")) for m in out)
+
+
+CUT_OFF = (
+    "500 Server Error: Internal Server Error for url: http://localhost:11434/api/chat — the server said: "
+    'llama-server returned invalid tool call arguments for "edit_file": unexpected end of JSON input'
+)
+
+
+def _j(**kw):
+    return json.dumps(kw)
+
+
+def test_a_reply_cut_off_mid_tool_call_is_retried_after_making_room(monkeypatch):
+    out = run_main(
+        monkeypatch,
+        ["agent.py", "say", "hi"],
+        [_j(action="error", error=CUT_OFF), _j(action="answer", answer="done after retry")],
+    )
+    assert out == "done after retry"
+
+
+def test_a_reply_cut_off_twice_ends_with_advice_not_a_bare_500(monkeypatch):
+    out = run_main(
+        monkeypatch,
+        ["agent.py", "say", "hi"],
+        [_j(action="error", error=CUT_OFF), _j(action="error", error=CUT_OFF), _j(action="answer", answer="never")],
+    )
+    assert "never" not in out
+    assert "/compact shortens the conversation" in out and "ollama_context_tokens" in out
+    # Any other server error is reported as before, at once.
+    out = run_main(monkeypatch, ["agent.py", "say", "hi"], [_j(action="error", error="500 boom"), _j(action="answer", answer="never")])
+    assert "500 boom" in out and "never" not in out and "/compact" not in out

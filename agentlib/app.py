@@ -844,7 +844,15 @@ class AgentApp:
             }
         )
 
-        def _maybe_compact(messages: list, *, user_query: str, primary_profile, verbose: int) -> list:
+        def _maybe_compact(
+            messages: list,
+            *,
+            user_query: str,
+            primary_profile,
+            verbose: int,
+            overhead_tokens: int = 0,
+            force: bool = False,
+        ) -> list:
             context_cfg = {
                 "enabled": self.settings_get_bool(("agent", "context_manager"), True),
                 # The window the model really has (or agent.context_tokens when set).
@@ -865,6 +873,8 @@ class AgentApp:
                 call_ollama_plaintext=lambda msgs, model: self.call_ollama_plaintext(msgs, model),
                 ollama_model=self.ollama_model(),
                 chars_per_token_estimator=self._chars_per_token_estimator,
+                overhead_tokens=overhead_tokens,
+                force=force,
             )
 
         deps = ConversationTurnDeps(

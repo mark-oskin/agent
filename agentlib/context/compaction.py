@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from typing import Any, Callable, Optional, cast
 
@@ -14,14 +15,61 @@ def approx_message_tokens(
     *,
     estimator: Optional[CharsPerTokenEstimator] = None,
 ) -> int:
+    """A deliberately high estimate of what ``messages`` cost in the prompt.
+
+    Counts what the model is sent, not only the text: the arguments of earlier tool calls
+    (a ``write_file`` carries the whole file) are part of the prompt too. Code and JSON run
+    near 3 characters a token, well under prose, so the divisor is capped there: an
+    estimate that is low lets the window fill up, and the reply is then cut off.
+    """
     est = estimator or get_default_chars_per_token_estimator()
+    cpt = max(1.0, min(float(est.chars_per_token), _CAUTIOUS_CHARS_PER_TOKEN))
     total = 8 * max(1, len(messages))
     for m in messages:
-        if isinstance(m, dict):
-            c = m.get("content")
-            if isinstance(c, str) and c:
-                total += est.estimate_tokens(c)
+        if not isinstance(m, dict):
+            continue
+        chars = 0
+        c = m.get("content")
+        if isinstance(c, str):
+            chars += len(c)
+        calls = m.get("tool_calls")
+        if calls:
+            try:
+                chars += len(json.dumps(calls, ensure_ascii=False, default=str))
+            except Exception:
+                chars += len(str(calls))
+        total += int(chars / cpt) + (1 if chars else 0)
     return total
+
+
+_CAUTIOUS_CHARS_PER_TOKEN = 3.2
+# With this little of the window left a reply cannot be trusted to fit.
+_MIN_REPLY_ROOM_TOKENS = 1024
+_SHORTENED_NOTE = "\n[... {n} characters removed to fit the context window ...]\n"
+
+
+def _shorten_message(m: dict, keep_chars: int) -> dict:
+    """``m`` with long text (and long tool-call arguments) cut to about ``keep_chars``."""
+    out = dict(m)
+    c = out.get("content")
+    if isinstance(c, str) and len(c) > keep_chars:
+        half = max(100, keep_chars // 2)
+        out["content"] = c[:half] + _SHORTENED_NOTE.format(n=len(c) - 2 * half) + c[-half:]
+    calls = out.get("tool_calls")
+    if isinstance(calls, list):
+        new_calls = []
+        for call in calls:
+            fn = call.get("function") if isinstance(call, dict) else None
+            args = fn.get("arguments") if isinstance(fn, dict) else None
+            if isinstance(args, dict) and len(json.dumps(args, default=str)) > keep_chars:
+                short = {
+                    k: (v[: keep_chars // 4] + _SHORTENED_NOTE.format(n=len(v) - keep_chars // 4) if isinstance(v, str) and len(v) > keep_chars // 2 else v)
+                    for k, v in args.items()
+                }
+                call = {**call, "function": {**fn, "arguments": short}}
+            new_calls.append(call)
+        out["tool_calls"] = new_calls
+    return out
 
 
 def context_limit_tokens(
@@ -95,10 +143,17 @@ def maybe_compact_context_window(
     ollama_model: str,
     summarize_conversation_fn: Optional[Callable[..., str]] = None,
     chars_per_token_estimator: Optional[CharsPerTokenEstimator] = None,
+    overhead_tokens: int = 0,
+    force: bool = False,
 ) -> list:
+    """Summarise older messages when the prompt nears the context window.
+
+    ``overhead_tokens`` is what is sent besides ``messages``: the system prompt and the tool
+    definitions. ``force`` compacts now, whatever the estimate says (a reply was just cut off).
+    """
     cfg = context_cfg if isinstance(context_cfg, dict) else {}
     enabled = bool(cfg.get("enabled", True))
-    if not enabled:
+    if not enabled and not force:
         return messages
 
     trigger_frac = float(cfg.get("trigger_frac", 0.75))
@@ -114,23 +169,56 @@ def maybe_compact_context_window(
         limit = context_limit_tokens(primary_profile, settings_get_int=settings_get_int)
     if limit <= 0:
         return messages
+    overhead = max(0, int(overhead_tokens or 0))
+    # What the messages may use: the window less the fixed part of the prompt.
+    budget = max(_MIN_REPLY_ROOM_TOKENS, limit - overhead)
     approx = approx_message_tokens(messages, estimator=chars_per_token_estimator)
-    if approx <= int(limit * trigger_frac):
+    if not force and approx <= int(budget * trigger_frac):
         return messages
+    target = int(budget * target_frac)
+    est = chars_per_token_estimator or get_default_chars_per_token_estimator()
+    cpt = max(1.0, min(float(est.chars_per_token), _CAUTIOUS_CHARS_PER_TOKEN))
 
     head: list = []
     rest = list(messages)
     if rest and isinstance(rest[0], dict) and rest[0].get("role") == "system":
         head.append(rest[0])
         rest = rest[1:]
-    if len(rest) <= keep_tail + 2:
-        return messages
+    # A few very large messages (a big file read, a long write) fill a window as surely as
+    # many small ones: keep fewer recent messages whole, down to the last two.
+    while keep_tail > 2 and (
+        len(rest) <= keep_tail + 2
+        or approx_message_tokens(rest[-keep_tail:], estimator=chars_per_token_estimator) > target // 2
+    ):
+        keep_tail = max(2, keep_tail // 2)
+
+    def _fitted(msgs: list) -> list:
+        """Shorten the largest messages until the whole fits the target."""
+        out = list(msgs)
+        for share in (4, 8, 16, 32):
+            if approx_message_tokens([*head, *out], estimator=chars_per_token_estimator) <= target:
+                break
+            keep_chars = max(400, int(target * cpt) // share)
+            out = [_shorten_message(m, keep_chars) if isinstance(m, dict) else m for m in out]
+        return out
+
+    if len(rest) <= keep_tail:
+        fitted = _fitted(rest)
+        return [*head, *fitted] if fitted != rest else messages
 
     tail = rest[-keep_tail:]
     to_summarize = rest[:-keep_tail]
+    # A tool result must not be left without the call it answers.
+    while tail and isinstance(tail[0], dict) and tail[0].get("role") == "tool" and to_summarize:
+        to_summarize.append(tail.pop(0))
     text = format_messages_for_summary(to_summarize)
     if not text.strip():
-        return messages
+        fitted = _fitted(rest)
+        return [*head, *fitted] if fitted != rest else messages
+    # The summariser has the same window: give it no more than half of it.
+    max_chars = int(limit * cpt * 0.5)
+    if len(text) > max_chars:
+        text = text[: max_chars // 3] + _SHORTENED_NOTE.format(n=len(text) - max_chars) + text[-(2 * max_chars) // 3 :]
 
     summarizer = summarize_conversation_fn or summarize_conversation_for_context
     summary = summarizer(
@@ -152,10 +240,7 @@ def maybe_compact_context_window(
             f"{summary}"
         ),
     }
-    new_messages = [*head, summary_msg, *tail]
-    approx2 = approx_message_tokens(new_messages, estimator=chars_per_token_estimator)
-    if approx2 > int(limit * target_frac) and len(tail) > 6:
-        new_messages = [*head, summary_msg, *tail[-6:]]
+    new_messages = [*head, summary_msg, *_fitted(tail)]
     if verbose >= 3:
         from agentlib.sink import sink_emit
 
