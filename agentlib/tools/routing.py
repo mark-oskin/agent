@@ -87,7 +87,8 @@ CORE_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Returns its output and exit code (0 means success). "
         "The shell stays open: cd and environment variables last for the next command. "
         "To work on another computer, run ssh HOST by itself; the commands after it then run "
-        "on that computer, in a shell that stays open there, until you run exit."
+        "on that computer, in a shell that stays open there, until you run exit. If the user gave "
+        "a password for that login, pass it in password; do not use sshpass or expect."
     ),
     "use_git": "Run a git operation (status, log, diff, add, commit, push, pull or branch) in a repository.",
     "write_file": (

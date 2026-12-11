@@ -368,13 +368,17 @@ def apply_session_cwd_tool_params(tool: str, params: dict, deps: Any) -> dict:
     return p
 
 
-def run_command_with_session_cwd(deps: Any, cmd: str, *, timeout: object = None, shell: object = None) -> str:
+def run_command_with_session_cwd(
+    deps: Any, cmd: str, *, timeout: object = None, shell: object = None, password: object = None
+) -> str:
     """Invoke ``deps.run_command`` in the session's directory (and in the shell named, if any)."""
     kwargs: dict = {}
     if timeout is not None:
         kwargs["timeout"] = timeout
     if shell is not None and str(shell).strip():
         kwargs["shell"] = str(shell).strip()
+    if password is not None and str(password):
+        kwargs["password"] = str(password)
     raw_base = deps_session_cwd(deps)
     if raw_base and str(raw_base).strip():
         kwargs["cwd"] = os.path.abspath(os.path.expanduser(str(raw_base).strip()))

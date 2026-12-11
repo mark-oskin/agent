@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""
+r"""
 Terminal UI for multiple embedded agents: **Ctrl+S** toggles the agent list (hidden by
 default). Each lane has a main transcript plus an optional thinking panel (shown only
 while reasoning). Input sits at the bottom; output fills the rest with simple divider lines.
@@ -218,7 +218,7 @@ def _repl_history_read_lines_subprocess(path: str) -> List[str]:
 def _repl_history_read_lines(path: str) -> List[str]:
     """Load `~/.agent_repl_history` without importing readline in the TUI process.
 
-    GNU **\_HiStOrY\_V2\_** files are used by the CLI; macOS libedit often cannot parse them
+    GNU ``_HiStOrY_V2_`` files are used by the CLI; macOS libedit often cannot parse them
     (`read_history_file` leaves length -1), so we decode the text format directly.
     """
     p = Path(path).expanduser()

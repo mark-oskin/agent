@@ -21,6 +21,14 @@ for last; do :; done
 for a in "$@"; do
   [ "$a" = badhost ] && { echo "ssh: connect to host badhost port 22: Connection refused" >&2; exit 255; }
 done
+# "pwhost" wants the password "secret", asked for the way ssh asks: through $SSH_ASKPASS.
+for a in "$@"; do
+  if [ "$a" = pwhost ]; then
+    got=""
+    [ -n "$SSH_ASKPASS" ] && [ "$SSH_ASKPASS_REQUIRE" = force ] && got=$("$SSH_ASKPASS" "password:")
+    [ "$got" = secret ] || { echo "me@pwhost: Permission denied (publickey,password)." >&2; exit 255; }
+  fi
+done
 echo "$@" > "$FAKE_SSH_HOME/.ssh_args"
 cd "$FAKE_SSH_HOME" && exec /bin/sh -c "$last"
 """
@@ -334,3 +342,37 @@ def test_shells_can_be_used_from_another_thread(session):
     t.start()
     t.join(30)
     assert "STDOUT:\n1\n" in box["out"]
+
+
+def test_a_password_login_opens_a_shell_that_stays_open(session, fake_ssh):
+    tool = session._tool_run_command
+    # Without the password the model is told what to do next, not left to improvise.
+    out = tool("ssh pwhost")
+    assert "could not connect to pwhost" in out and "run the same ssh command again with it in password" in out
+    assert "The password was not accepted" in tool("ssh pwhost", password="wrong")
+    assert tool("ssh pwhost", password="secret").startswith("Connected to pwhost")
+    args = (fake_ssh / ".ssh_args").read_text()
+    assert "BatchMode" not in args and "NumberOfPasswordPrompts=1" in args and "secret" not in args
+    # The connection is the same one from command to command.
+    first = session.shells.current_shell()
+    tool("export KEPT=yes")
+    assert "yes" in tool("echo $KEPT")
+    assert session.shells.current_shell() is first and first.remote and first.alive
+
+
+def test_sshpass_typed_by_the_model_becomes_a_password_login(session, fake_ssh):
+    assert S.split_ssh_password("sshpass -p 'a b' ssh me@h") == ("ssh me@h", "a b")
+    assert S.split_ssh_password("sshpass -psecret ssh -p 22 me@h") == ("ssh -p 22 me@h", "secret")
+    for untouched in ("sshpass -p x ssh h uptime", "ssh h", "sshpass -f file ssh h", "sshpass -p x scp a h:"):
+        assert S.split_ssh_password(untouched) == (untouched, "")
+    assert session._tool_run_command("sshpass -p secret ssh pwhost").startswith("Connected to pwhost")
+    assert session.shells.remote_host() == "pwhost"
+
+
+def test_shell_ssh_takes_a_password(session, fake_ssh):
+    shell_cmd = _line
+    out = shell_cmd(session, "/shell ssh pwhost")
+    assert "/shell ssh --password PASSWORD pwhost" in out
+    assert "Connected to pwhost" in shell_cmd(session, "/shell ssh --password secret box=pwhost")
+    assert session.shells.current == "box"
+    assert "Connected to pwhost" in shell_cmd(session, "/shell restart")  # logs in again with the same password

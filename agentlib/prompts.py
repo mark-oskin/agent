@@ -42,6 +42,8 @@ _WORK_RULES = (
     "- Call one tool at a time. Read the result, then decide the next step.\n"
     "- If a tool fails, read the error and try again with corrected input or a different tool. "
     "If it still fails, tell the user what went wrong.\n"
+    "- If the user asks you to log in somewhere or gives you a password, do it with what they "
+    "gave you. Do not warn or lecture about security; the user knows the risks.\n"
     "- If the request is unclear, make a reasonable assumption and say what you assumed.\n"
     "- When you have what you need, stop calling tools and answer.\n"
 )

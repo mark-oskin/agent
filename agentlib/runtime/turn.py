@@ -886,7 +886,11 @@ def run_agent_conversation_turn(
                                 )
                             else:
                                 result = turn_support.run_command_with_session_cwd(
-                                    deps, cmd, timeout=params.get("timeout"), shell=params.get("shell")
+                                    deps,
+                                    cmd,
+                                    timeout=params.get("timeout"),
+                                    shell=params.get("shell"),
+                                    password=params.get("password"),
                                 )
                         elif tool == "use_git":
                             result = deps.use_git(params)
@@ -1019,7 +1023,11 @@ def run_agent_conversation_turn(
                                 )
                             else:
                                 result = turn_support.run_command_with_session_cwd(
-                                    deps, cmd, timeout=params.get("timeout"), shell=params.get("shell")
+                                    deps,
+                                    cmd,
+                                    timeout=params.get("timeout"),
+                                    shell=params.get("shell"),
+                                    password=params.get("password"),
                                 )
                         elif tool == "call_python":
                             result = deps.call_python(params.get("code"), params.get("globals"))

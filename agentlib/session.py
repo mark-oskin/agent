@@ -337,7 +337,9 @@ class AgentSession:
             self.session_cwd = path
             self._rebind_session_fs_tools()
 
-    def _tool_run_command(self, cmd: object, cwd: Optional[str] = None, timeout=None, shell=None) -> str:
+    def _tool_run_command(
+        self, cmd: object, cwd: Optional[str] = None, timeout=None, shell=None, password=None
+    ) -> str:
         """The ``run_command`` tool."""
         if not self._shells_in_use():
             kwargs: dict = {}
@@ -346,17 +348,18 @@ class AgentSession:
             if timeout is not None:
                 kwargs["timeout"] = timeout
             return self._host_run_command(cmd, **kwargs)
-        return self._run_in_shell(cmd, timeout=timeout, shell=shell)
+        return self._run_in_shell(cmd, timeout=timeout, shell=shell, password=password)
 
-    def _run_in_shell(self, cmd: object, *, timeout=None, shell=None) -> str:
+    def _run_in_shell(self, cmd: object, *, timeout=None, shell=None, password=None) -> str:
         command = self._conversation_turn_deps.scalar_to_str(cmd, "")
         if not command.strip():
             return "Command error: command is empty."
         # "ssh host" with nothing to run there cannot work without a terminal; what it means
         # is "run my next commands on host".
+        command, typed_password = shells_mod.split_ssh_password(command)
         login = shells_mod.parse_ssh_login(command)
         if login is not None:
-            return self._connect_shell(login)
+            return self._connect_shell(login, password=str(password or "") or typed_password)
         res, sh, notes = self.shells.run(command, timeout=timeout, shell=shell or "")
         text = shells_mod.format_result(res, sh, notes)
         if not sh.remote:
@@ -365,16 +368,20 @@ class AgentSession:
             text = sandbox.note_for(text)
         return text
 
-    def _connect_shell(self, ssh_args: list, name: str = "", *, managed: bool = False) -> str:
-        sh, err = self.shells.connect(ssh_args, name, managed=managed)
+    def _connect_shell(self, ssh_args: list, name: str = "", *, managed: bool = False, password: str = "") -> str:
+        sh, err = self.shells.connect(ssh_args, name, managed=managed, password=password)
         if sh is None:
             host = shells_mod.ssh_host_of(ssh_args)
-            return (
-                f"Command error: could not connect to {host}. ssh said: {err}\n"
-                "If that is a login or host key problem: only logins that need no password or "
-                "passphrase prompt work here, and a host never connected to before must be "
-                "accepted once by hand in a terminal."
-            )
+            text = f"Command error: could not connect to {host}. ssh said: {err}"
+            if "permission denied" in err.lower():
+                if password:
+                    text += "\nThe password was not accepted. Check the user name and password with the user."
+                else:
+                    text += (
+                        "\nThis login needs a password. If the user gave you one, run the same ssh "
+                        "command again with it in password. If not, ask the user for it."
+                    )
+            return text
         return (
             f"Connected to {sh.host}; the shell there is in {sh.cwd or '?'}. Commands now run on "
             f"{sh.host} until you run exit. read_file and the other file tools still work on this "

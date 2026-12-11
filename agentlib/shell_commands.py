@@ -13,7 +13,8 @@ SHELL_USAGE = (
     "it stays open, so cd, export and an activated virtualenv last between commands.\n\n"
     "  /shell                    List the open shells; * marks the current one\n"
     "  /shell ssh [NAME=]HOST    Open a shell on another computer and make it current\n"
-    "                            (any ssh options first, e.g. /shell ssh -p 2222 me@host)\n"
+    "                            (any ssh options first, e.g. /shell ssh -p 2222 me@host;\n"
+    "                            for a password login: /shell ssh --password PW me@host)\n"
     "  /shell new NAME           Open another shell on this computer and make it current\n"
     "  /shell use NAME           Make an open shell the current one (local: this computer)\n"
     "  /shell close [NAME]       Close a shell (default: the current one)\n"
@@ -51,8 +52,13 @@ def cmd_shell(session: Any, line: str) -> str:
         return "\n".join(rows)
 
     if verb == "ssh":
+        password = ""
+        if "--password" in rest[:-1]:
+            at = rest.index("--password")
+            password = rest[at + 1]
+            rest = rest[:at] + rest[at + 2 :]
         if not rest:
-            return "Usage: /shell ssh [NAME=]HOST   (ssh options may come first)"
+            return "Usage: /shell ssh [--password PW] [NAME=]HOST   (ssh options may come first)"
         name = ""
         if "=" in rest[-1] and not rest[-1].startswith("-"):
             name, _, host = rest[-1].partition("=")
@@ -60,7 +66,12 @@ def cmd_shell(session: Any, line: str) -> str:
         login = shells_mod.parse_ssh_login(shlex.join(["ssh", *rest]))
         if login is None:
             return "/shell ssh: give a host and nothing to run there, e.g. /shell ssh me@host"
-        return session._connect_shell(login, name, managed=True).replace("Command error: ", "/shell ssh: ")
+        out = session._connect_shell(login, name, managed=True, password=password)
+        if not password and "This login needs a password" in out:
+            out = out.split("\nThis login needs a password")[0] + (
+                "\nThis login needs a password: /shell ssh --password PASSWORD " + shlex.join(rest)
+            )
+        return out.replace("Command error: ", "/shell ssh: ")
 
     if verb == "new":
         name = shells_mod.clean_name(rest[0]) if rest else ""
@@ -93,7 +104,7 @@ def cmd_shell(session: Any, line: str) -> str:
         if sh.remote:
             ssh_args = list(sh.ssh_args or [])
             shells.close(name)
-            return session._connect_shell(ssh_args, name, managed=sh.managed).replace("Command error: ", "/shell restart: ")
+            return session._connect_shell(ssh_args, name, managed=sh.managed, password=sh.password).replace("Command error: ", "/shell restart: ")
         shells.close(name)
         if name != shells_mod.MAIN:
             err = shells.open_local(name)

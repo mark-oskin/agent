@@ -7,7 +7,8 @@ through ``ssh``. Each command is sent as one ``eval`` followed by a marker line 
 the exit code and the directory the shell is in; output is read up to the marker.
 
 Nothing here is a terminal. A program that needs one (an editor, a password prompt) gets no
-input and fails at once instead of hanging.
+input and fails at once instead of hanging. The one exception is the password for an ssh
+login, which ssh is given through its ``SSH_ASKPASS`` hook when the caller supplies one.
 """
 
 from __future__ import annotations
@@ -19,7 +20,9 @@ import re
 import shlex
 import shutil
 import signal
+import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -121,6 +124,49 @@ def parse_ssh_login(command: str) -> Optional[List[str]]:
     return keep if host else None
 
 
+def split_ssh_password(command: str) -> Tuple[str, str]:
+    """``sshpass -p PW ssh ...`` → ``("ssh ...", "PW")`` when what is left is a login.
+
+    Models reach for ``sshpass`` when given a password. For a login the password goes to the
+    connection that stays open; anything else is returned unchanged, with no password.
+    """
+    text = (command or "").strip()
+    if not text.startswith("sshpass") or _SHELL_META_RE.search(text):
+        return command, ""
+    try:
+        toks = shlex.split(text)
+    except ValueError:
+        return command, ""
+    if len(toks) < 3 or os.path.basename(toks[0]) != "sshpass" or not toks[1].startswith("-p"):
+        return command, ""
+    if toks[1] == "-p":
+        password, rest = toks[2], toks[3:]
+    else:
+        password, rest = toks[1][2:], toks[2:]
+    rest_cmd = shlex.join(rest)
+    if not password or parse_ssh_login(rest_cmd) is None:
+        return command, ""
+    return rest_cmd, password
+
+
+_askpass_file = ""
+
+
+def _askpass_path() -> str:
+    """A small program that hands ssh the password from the environment; made once per run."""
+    global _askpass_file
+    if _askpass_file and os.path.isfile(_askpass_file):
+        return _askpass_file
+    d = tempfile.mkdtemp(prefix="agent-askpass-")
+    path = os.path.join(d, "askpass")
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("#!/bin/sh\nprintf '%s\\n' \"$AGENT_SSH_PASSWORD\"\n")
+    os.chmod(path, stat.S_IRWXU)
+    atexit.register(shutil.rmtree, d, True)
+    _askpass_file = path
+    return path
+
+
 def ssh_host_of(args: List[str]) -> str:
     """The ``user@host`` (or host) among ssh arguments from :func:`parse_ssh_login`."""
     i = 0
@@ -157,9 +203,18 @@ class Shell:
     """One long-lived shell, here or on another computer."""
 
     def __init__(
-        self, name: str, *, ssh_args: Optional[List[str]] = None, start_dir: str = "", managed: bool = False
+        self,
+        name: str,
+        *,
+        ssh_args: Optional[List[str]] = None,
+        start_dir: str = "",
+        managed: bool = False,
+        password: str = "",
     ) -> None:
         self.name = name
+        # For an ssh login that asks for one. Kept in memory only (so /shell restart can log
+        # in again); never written to a session file.
+        self.password = password or ""
         # Opened on purpose with /shell (and so reopened by /session load), as opposed to a
         # connection that came about by running ssh in the shell.
         self.managed = managed
@@ -189,9 +244,13 @@ class Shell:
 
     def _argv(self) -> List[str]:
         if self.ssh_args is not None:
+            # With a password ssh must be allowed to ask (it asks the askpass program, once).
+            auth = ["-o", "NumberOfPasswordPrompts=1"] if self.password else ["-o", "BatchMode=yes"]
             return [
                 "ssh", "-T",
-                "-o", "BatchMode=yes",
+                *auth,
+                # A host never seen before is accepted and remembered; a changed key is still refused.
+                "-o", "StrictHostKeyChecking=accept-new",
                 "-o", f"ConnectTimeout={CONNECT_TIMEOUT_S - 5}",
                 "-o", "ServerAliveInterval=15",
                 "-o", "ServerAliveCountMax=3",
@@ -208,6 +267,15 @@ class Shell:
                 return ""
             self._discard()
             cwd = self._start_dir if (not self.remote and os.path.isdir(self._start_dir)) else None
+            env = None
+            if self.remote and self.password:
+                env = dict(os.environ)
+                env.update(
+                    SSH_ASKPASS=_askpass_path(),
+                    SSH_ASKPASS_REQUIRE="force",
+                    AGENT_SSH_PASSWORD=self.password,
+                )
+                env.setdefault("DISPLAY", "none")  # older ssh uses askpass only when this is set
             try:
                 proc = subprocess.Popen(
                     self._argv(),
@@ -215,6 +283,7 @@ class Shell:
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     cwd=cwd,
+                    env=env,
                     start_new_session=True,  # its own process group: Ctrl-C in the terminal is not ours to share
                 )
             except Exception as e:
@@ -479,7 +548,9 @@ class ShellSet:
             self.current = name
             return ""
 
-    def connect(self, ssh_args: List[str], name: str = "", *, managed: bool = False) -> Tuple[Optional[Shell], str]:
+    def connect(
+        self, ssh_args: List[str], name: str = "", *, managed: bool = False, password: str = ""
+    ) -> Tuple[Optional[Shell], str]:
         """Open a shell on another computer and make it the current one."""
         with self._lock:
             host = ssh_host_of(ssh_args)
@@ -494,7 +565,7 @@ class ShellSet:
                 self.shells.pop(name, None)
             if len(self.shells) >= MAX_SHELLS:
                 return None, f"{MAX_SHELLS} shells are open already. Close one first."
-            sh = Shell(name, ssh_args=ssh_args, managed=managed)
+            sh = Shell(name, ssh_args=ssh_args, managed=managed, password=password)
             err = sh.start()
             if err:
                 return None, err

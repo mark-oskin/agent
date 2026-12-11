@@ -131,6 +131,10 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 "minimum": 1,
                 "maximum": 600,
             },
+            "password": {
+                "type": "string",
+                "description": "Only with ssh HOST: the password for that login, when the user gave one.",
+            },
         },
         "required": ["command"],
         "additionalProperties": False,
