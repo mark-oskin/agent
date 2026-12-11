@@ -229,20 +229,20 @@ def call_ollama_plaintext(
 
 def call_hosted_chat_plain(messages: list, *, base_url: str, model: str, api_key: str) -> str:
     """Non-streaming chat.completions for OpenAI-compatible APIs (OpenAI, Grok, Groq, Azure, etc.)."""
-    key = (api_key or "").strip()
-    if not key:
-        return "Cloud AI error: api_key is not set."
+    from agentlib.llm import openai_compat
+
     base = (base_url or "").rstrip("/")
     url = f"{base}/chat/completions"
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    headers = openai_compat.headers(base, api_key)
     body = {
         "model": model,
-        "messages": messages,
+        "messages": openai_compat.to_openai_messages(messages),
         "stream": False,
         "temperature": 0.3,
     }
+    openai_compat.apply_thinking(body, base, False)  # summaries and reviews: no thinking aloud
     try:
-        r = requests.post(url, json=body, headers=headers, timeout=120)
+        r = requests.post(url, json=body, headers=headers, timeout=600 if openai_compat.is_private_server(base) else 120)
         raise_for_status_with_reason(r)
         data = r.json()
         choice0 = (data.get("choices") or [{}])[0]
@@ -271,18 +271,14 @@ def call_llm_json_content(
     prof = primary_profile
     if prof is not None and getattr(prof, "backend", "") == "hosted":
         set_last_ollama_usage(None)
-        key = (getattr(prof, "api_key", "") or "").strip()
-        if not key:
-            return json.dumps({"_call_error": "api_key is not set."})
+        from agentlib.llm import openai_compat
+
         base = str(getattr(prof, "base_url", "") or "").rstrip("/")
         url = f"{base}/chat/completions"
-        headers = {
-            "Authorization": f"Bearer {key}",
-            "Content-Type": "application/json",
-        }
+        headers = openai_compat.headers(base, getattr(prof, "api_key", "") or "")
         body = {
             "model": getattr(prof, "model", ""),
-            "messages": messages,
+            "messages": openai_compat.to_openai_messages(messages),
             "stream": False,
         }
         merge_hosted_request_options(
@@ -368,20 +364,30 @@ def call_hosted_agent_chat(
     merge_hosted_stream_chunks: Optional[
         Callable[..., Tuple[dict, Optional[dict], bool]]
     ] = None,
+    native_tools: Optional[list] = None,
+    set_last_usage: Optional[Callable[[Optional[dict]], None]] = None,
+    think_value: object = None,
 ) -> str:
-    """Hosted primary agent: same JSON contract as Ollama /api/chat + format json."""
-    key = (api_key or "").strip()
-    if not key:
-        return json.dumps({"action": "error", "error": "api_key is not set."})
+    """Agent chat with an OpenAI-compatible server (omlx, LM Studio, llama.cpp, hosted APIs).
+
+    With ``native_tools`` the tools are sent as function definitions and the model's tool
+    calls come back structured; without, the model writes its action as JSON text.
+    """
+    from agentlib.llm import openai_compat
+
     base = (base_url or "").rstrip("/")
     url = f"{base}/chat/completions"
-    headers = {"Authorization": f"Bearer {key}", "Content-Type": "application/json"}
+    headers = openai_compat.headers(base, api_key)
     body = {
         "model": model,
-        "messages": messages,
+        "messages": openai_compat.to_openai_messages(messages),
         "stream": True,
+        "stream_options": {"include_usage": True},
     }
+    if native_tools:
+        body["tools"] = native_tools
     merge_hosted_request_options(body, request_options or {}, default_temperature=0.3)
+    openai_compat.apply_thinking(body, base, think_value)
     _emit_full_llm_prompts_if_verbose(messages, verbose=verbose, backend="hosted", model=model, format_json=False)
     stream_debug = verbose >= 2
     if merge_hosted_stream_chunks is not None:
@@ -399,10 +405,17 @@ def call_hosted_agent_chat(
     try:
         with requests.post(url, json=body, headers=headers, stream=True, timeout=600) as r:
             raise_for_status_with_reason(r)
-            msg, _, _ = merge_fn(
+            msg, usage, _ = merge_fn(
                 llm_streaming.iter_openai_sse_data_objects(r),
                 stream_chunks=stream_debug,
             )
+        if set_last_usage is not None and usage:
+            set_last_usage(usage)
+        msg, cut_off = openai_compat.normalise_reply(msg if isinstance(msg, dict) else {})
+        if cut_off:
+            return json.dumps({"action": "error", "error": cut_off})
+        if native_tools:
+            _stash_ollama_raw_message(msg)
         text = message_to_agent_json_text(msg, enabled_tools).strip()
         if not text:
             return json.dumps({"action": "answer", "answer": "No response from model."})
@@ -446,8 +459,16 @@ def call_ollama_chat(
     prof = primary_profile
     if prof is not None and getattr(prof, "backend", "") == "hosted":
         set_last_ollama_usage(None)
+        hosted_tools: list = []
+        if for_agent_turn and normalize_tool_call_mode(ollama_tool_call_mode) == "native":
+            from agentlib.llm.tool_schemas import ollama_tools_for_enabled as _tools_for
+
+            hosted_tools = _tools_for(enabled_tools, include_second_opinion=include_second_opinion)
         return call_hosted_agent_chat_impl(
             messages,
+            native_tools=hosted_tools,
+            set_last_usage=set_last_ollama_usage,
+            think_value=ollama_think_value,
             base_url=str(getattr(prof, "base_url", "") or ""),
             model=str(getattr(prof, "model", "") or ""),
             api_key=str(getattr(prof, "api_key", "") or ""),

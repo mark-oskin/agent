@@ -93,9 +93,11 @@ def test_web_search_required_user_content_native_vs_json():
     from agentlib.llm.tool_schemas import tool_transport_uses_native
 
     hosted = LlmProfile(backend="hosted", base_url="https://x/v1", model="m", api_key="k")
-    assert tool_transport_uses_native(tool_call_mode="native", primary_profile=hosted) is False
+    # An OpenAI-compatible server gets real tool calls too; JSON text only when asked for.
+    assert tool_transport_uses_native(tool_call_mode="native", primary_profile=hosted) is True
+    assert tool_transport_uses_native(tool_call_mode="json", primary_profile=hosted) is False
     hosted_msg = web_search_required_user_content(
-        "search_web", "q", tool_call_mode="native", primary_profile=hosted
+        "search_web", "q", tool_call_mode="json", primary_profile=hosted
     )
     assert "JSON tool_call only" in hosted_msg
 

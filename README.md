@@ -192,7 +192,7 @@ Pass **`emit=...`** to **`execute_line`** for streaming events (thinking, tool p
 
 ### Primary and reviewer LLMs
 
-- **Primary** defaults to local **Ollama**. Switch to a **hosted** OpenAI-compatible API from the REPL with `/set model hosted URL MODEL [API_KEY]`, and back with `/set model NAME`.
+- **Primary** defaults to local **Ollama**. **`/set model omlx`** switches to an omlx server on this computer (Apple silicon, MLX), with the same tool calling, streaming and context tracking: see **[docs/omlx.md](docs/omlx.md)**. Any other OpenAI-compatible server or hosted API: `/set model hosted URL MODEL [API_KEY]`. A bare `/set model NAME` picks another model on the server in use; `/set model ollama [NAME]` goes back to Ollama.
 - A **second-opinion** path can use another Ollama model or a separate hosted profile (`/set reviewer NAME` or `/set reviewer hosted URL MODEL [API_KEY]`). `/set reviewer off` turns it off again.
 - **Tool transport:** default **`tool_call_mode`** is **`native`** (Ollama **`tools`** on `/api/chat`). Use **`/set tool_call_mode json`** to revert to JSON-in-content tool calls; **`/show tool_call_mode`** prints the current mode.
 

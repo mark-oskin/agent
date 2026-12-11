@@ -19,6 +19,19 @@ def _tests_behave_as_if_not_sandboxed(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_real_model_server_lookups(request, monkeypatch, tmp_path_factory):
+    """Tests never read this computer's omlx settings or ask a real server for its models."""
+    if request.module.__name__.rsplit(".", 1)[-1] == "test_openai_compat":
+        yield
+        return
+    from agentlib.llm import openai_compat
+
+    monkeypatch.setattr(openai_compat, "OMLX_SETTINGS_PATH", str(tmp_path_factory.getbasetemp() / "no-omlx.json"))
+    monkeypatch.setattr(openai_compat, "list_models", lambda *a, **k: [])
+    yield
+
+
+@pytest.fixture(autouse=True)
 def _isolate_os_clipboard(request, monkeypatch):
     """Never let a test read or write the developer's real OS clipboard.
 

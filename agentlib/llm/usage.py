@@ -36,7 +36,7 @@ def format_ollama_usage_line(usage: dict) -> str:
     ):
         if key in usage:
             parts.append(f"{label}_s={usage[key] / 1e9:.3f}")
-    return "[Ollama usage] " + ", ".join(parts) if parts else "[Ollama usage] (no counts in response)"
+    return "[Usage] " + ", ".join(parts) if parts else "[Usage] (no counts in response)"
 
 
 def format_last_ollama_usage_for_repl(
@@ -51,13 +51,13 @@ def format_last_ollama_usage_for_repl(
     if last_usage is None:
         return (
             "No data available.\n"
-            "Ollama usage stats come from the local primary model's last /api/chat response (not hosted APIs). "
-            "After a turn, try again, or use /set verbose 2 to print usage after each Ollama call (level 2).\n"
+            "Usage comes from the model server's last reply. "
+            "After a turn, try again, or use /set verbose 2 to print usage after each call.\n"
             + cal_note
         )
     return (
         format_ollama_usage_line(last_usage)
-        + "\n(Ollama: prompt_eval_count / eval_count — not identical to OpenAI-style prompt/completion tokens; "
+        + "\n(prompt_eval_count = tokens read, eval_count = tokens written; "
         "gen_tok/s uses eval_count ÷ eval_duration when both are present.)\n"
         + cal_note
     )

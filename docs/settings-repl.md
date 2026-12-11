@@ -53,7 +53,7 @@ The model can run these commands itself through the **`session_command`** tool: 
 
 | Setting | Values | Meaning |
 |---|---|---|
-| **`model`** | `NAME`, or `hosted URL MODEL [API_KEY]` | The model that answers: a local Ollama model, or an OpenAI-compatible API. |
+| **`model`** | `NAME`, `omlx [MODEL]`, `ollama [NAME]`, or `hosted URL MODEL [API_KEY]` | The model that answers. A bare `NAME` is a model on the server in use (Ollama at first). `omlx` is the omlx server on this computer; see [omlx](omlx.md). `hosted` is any OpenAI-compatible server or API. |
 | **`reviewer`** | `off`, `on`, `NAME`, or `hosted URL MODEL [API_KEY]` | The second-opinion model. |
 | **`thinking`** | `off`, `on`, `low`, `medium`, `high` | Ask the model to reason before answering. |
 | **`show_thinking`** | `on`, `off` | Show that reasoning. Separate from `thinking`: the model can think without you seeing it. |

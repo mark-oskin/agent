@@ -44,8 +44,8 @@ SAVE_HINT = "(/save to keep it)"
 
 # Settings with their own logic. They are not plain keys of the prefs groups.
 SPECIAL_SETTINGS = {
-    "model": "The model that answers: an Ollama model name, or: hosted URL MODEL [API_KEY].",
-    "reviewer": "The second-opinion model: off, on, an Ollama model name, or: hosted URL MODEL [API_KEY].",
+    "model": "The model that answers: a model name on the current server, or: omlx [MODEL], ollama [NAME], hosted URL MODEL [API_KEY].",
+    "reviewer": "The second-opinion model: off, on, an Ollama model name, or: omlx [MODEL], hosted URL MODEL [API_KEY].",
     "verbose": "Diagnostic output level, 0 to 3.",
     "options": "Generation options sent with each request, set one at a time as options.NAME.",
 }
@@ -69,7 +69,7 @@ _OLD_SET_FORMS = {
     "system_prompt": "/prompt",
     "prompt_template": "/skill",
     "context": "/set context_manager on|off, /set context_tokens N (see /show all)",
-    "primary": "/set model hosted URL MODEL [API_KEY], /set options.NAME VALUE",
+    "primary": "/set model omlx [MODEL], /set model hosted URL MODEL [API_KEY], /set options.NAME VALUE",
     "second_opinion": "/set reviewer off|on|NAME",
     "extensions": "/set ID.NAME VALUE, /show ID",
     "save": "/save",
@@ -86,6 +86,7 @@ SET_USAGE = (
     "Related: /tools, /prompt, /skill, /mcp\n"
     "Examples:\n"
     "  /set model qwen3:8b\n"
+    "  /set model omlx                (the omlx server on this computer)\n"
     "  /set streaming off\n"
     "  /set thinking high\n"
     "  /set options.temperature 0.2\n"
@@ -248,8 +249,18 @@ def cmd_show(session: "AgentSession", line: str) -> "SessionLineResult":
     if name == "all":
         return _out("\n".join(_row(session, n, describe=True) for n in setting_names(session)))
     if name == "models":
+        prof = session.primary_profile
         try:
-            names = session._fetch_ollama_local_model_names()
+            if getattr(prof, "backend", "") == "hosted":
+                from agentlib.llm import openai_compat
+
+                rows = openai_compat.list_models(prof.base_url, prof.api_key, refresh=True)
+                names = []
+                for m in sorted(rows, key=lambda m: str(m["id"])):
+                    ctx = openai_compat.context_from_model_entry(m)
+                    names.append(f"{m['id']}" + (f"   (context {ctx})" if ctx else ""))
+            else:
+                names = session._fetch_ollama_local_model_names()
         except Exception as e:
             return _out(f"/show models error: {e}")
         return _out("\n".join(names) if names else "(no models returned)")
@@ -272,8 +283,18 @@ def cmd_show(session: "AgentSession", line: str) -> "SessionLineResult":
 
 
 def _show_model_info(session: "AgentSession", model_name: str) -> "SessionLineResult":
-    if getattr(session.primary_profile, "backend", "") != "ollama":
-        return _out("/show model NAME info only works when the model is a local Ollama one.")
+    prof = session.primary_profile
+    if getattr(prof, "backend", "") == "hosted":
+        from agentlib.llm import openai_compat
+
+        try:
+            rows = openai_compat.list_models(prof.base_url, prof.api_key, refresh=True)
+        except Exception as e:
+            return _out(f"/show model … info error: {e}")
+        for m in rows:
+            if str(m.get("id")) == model_name.strip():
+                return _out(json.dumps(m, ensure_ascii=False, indent=2))
+        return _out(f"The server has no model named {model_name.strip()!r}. /show models lists them.")
     base = (session.settings.get_str(("ollama", "host"), "") or "http://localhost:11434").rstrip("/")
     try:
         data = fetch_ollama_model_show(base, model_name.strip(), http_post=requests.post, timeout=60)
@@ -285,8 +306,37 @@ def _show_model_info(session: "AgentSession", model_name: str) -> "SessionLineRe
 # --- writing -------------------------------------------------------------------------------
 
 
+def _omlx_profile(session: "AgentSession", args: List[str], what: str):
+    """Profile for ``omlx [MODEL] [URL]``: the omlx server on this computer (or at URL).
+
+    The address and key are read from omlx's own settings; the key is not copied into the
+    agent's settings.
+    """
+    from agentlib.llm import openai_compat
+
+    rest = list(args[1:])
+    url = next((a for a in rest if a.startswith(("http://", "https://"))), "")
+    names = [a for a in rest if a != url]
+    if len(names) > 1:
+        raise ValueError(f"Usage: /set {what} omlx [MODEL] [URL]")
+    if not url:
+        local = openai_compat.omlx_local()
+        url = (local or {}).get("base_url") or openai_compat.OMLX_DEFAULT_URL
+    url = url.rstrip("/")
+    if not url.endswith("/v1"):
+        url += "/v1"
+    model = names[0] if names else openai_compat.omlx_default_model(url)
+    if not model:
+        raise ValueError(
+            f"No answer from an omlx server at {url}. Start it (omlx serve), or name the model: /set {what} omlx MODEL"
+        )
+    return session._LlmProfile(backend="hosted", base_url=url, model=model, api_key="")
+
+
 def _hosted_profile(session: "AgentSession", args: List[str], what: str):
     """Profile for ``hosted URL MODEL [API_KEY]``; raises ValueError with the usage."""
+    if args[0].lower() == "omlx":
+        return _omlx_profile(session, args, what)
     if len(args) < 3:
         raise ValueError(f"Usage: /set {what} hosted URL MODEL [API_KEY]")
     url, model = args[1], args[2]
@@ -299,15 +349,33 @@ def _hosted_profile(session: "AgentSession", args: List[str], what: str):
 
 def _set_model(session: "AgentSession", args: List[str]) -> str:
     kept = preserved_request_options(session.primary_profile)
-    if args[0].lower() == "hosted":
+    current = session.primary_profile
+    first = args[0].lower()
+    note = ""
+    if first in ("hosted", "omlx"):
         profile = _hosted_profile(session, args, "model")
-        note = "" if profile.api_key.strip() else "\nNote: no API key given; requests will fail until one is set."
+    elif first == "ollama" and len(args) <= 2:
+        if len(args) == 2:
+            session._settings_set(("ollama", "model"), args[1])
+        profile = session._default_primary_llm_profile()
+    elif len(args) != 1:
+        raise ValueError(
+            "Usage: /set model NAME   or   /set model omlx [MODEL]   or   /set model ollama [NAME]"
+            "   or   /set model hosted URL MODEL [API_KEY]"
+        )
+    elif getattr(current, "backend", "") == "hosted":
+        # Same server, another of its models.
+        profile = session._LlmProfile(
+            backend="hosted", base_url=current.base_url, model=args[0], api_key=current.api_key
+        )
+        from agentlib.llm import openai_compat
+
+        known = openai_compat.cached_model_names(current.base_url)
+        if known and args[0] not in known:
+            note = f"\nNote: the server does not list a model named {args[0]!r}. /show models lists them."
     else:
-        if len(args) != 1:
-            raise ValueError("Usage: /set model NAME   or   /set model hosted URL MODEL [API_KEY]")
         session._settings_set(("ollama", "model"), args[0])
         profile = session._default_primary_llm_profile()
-        note = ""
     profile.request_options = kept
     session.primary_profile = profile
     return f"model = {_model_value(session)}  {SAVE_HINT}{note}"
@@ -319,7 +387,7 @@ def _set_reviewer(session: "AgentSession", args: List[str]) -> str:
         session.second_opinion_on = False
     elif first == "on" and len(args) == 1:
         session.second_opinion_on = True
-    elif first == "hosted":
+    elif first in ("hosted", "omlx"):
         session.reviewer_hosted_profile = _hosted_profile(session, args, "reviewer")
         session.reviewer_ollama_model = None
         session.second_opinion_on = True

@@ -175,7 +175,16 @@ def _complete_prefix(options: tuple[str, ...]) -> CompleteFn:
 
 
 def _complete_ollama_model_names(session: "AgentSession", partial: str) -> list[str]:
-    models = getattr(session, "repl_completion_ollama_models", ()) or ()
+    prof = getattr(session, "primary_profile", None)
+    if getattr(prof, "backend", "") == "hosted":
+        from agentlib.llm import openai_compat
+
+        try:
+            models = openai_compat.model_names(prof.base_url, prof.api_key, timeout=2.0)
+        except Exception:
+            models = ()
+    else:
+        models = getattr(session, "repl_completion_ollama_models", ()) or ()
     if not models:
         return []
     p = partial.lower()
@@ -187,7 +196,7 @@ def _complete_setting_value(session: "AgentSession", name: str, partial: str) ->
 
     name = name.lower()
     if name == "model":
-        return [n for n in ["hosted"] + _complete_ollama_model_names(session, partial) if n.startswith(partial)]
+        return [n for n in ["hosted", "omlx", "ollama"] + _complete_ollama_model_names(session, partial) if n.startswith(partial)]
     if name == "reviewer":
         fixed = [w for w in ("off", "on", "hosted") if w.startswith(partial.lower())]
         return fixed + _complete_ollama_model_names(session, partial)

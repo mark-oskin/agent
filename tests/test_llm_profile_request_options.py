@@ -89,7 +89,10 @@ def test_generation_options_survive_a_change_of_model(monkeypatch):
     session.execute_line("/set model hosted https://api.example.com/v1 hosted-model sekrit")
     assert session.primary_profile.backend == "hosted"
     assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
-    session.execute_line("/set model llama3.2:latest")
+    session.execute_line("/set model another-model")  # same server, another model
+    assert session.primary_profile.backend == "hosted" and session.primary_profile.model == "another-model"
+    assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
+    session.execute_line("/set model ollama llama3.2:latest")
     assert session.primary_profile.backend == "ollama"
     assert session.primary_profile.request_options.get("temperature") == pytest.approx(0.55)
     session.execute_line("/reset options.temperature")

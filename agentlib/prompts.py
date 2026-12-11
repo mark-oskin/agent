@@ -30,11 +30,7 @@ def use_native_tool_prompt(*, tool_call_mode: str, primary_profile) -> bool:
     """True when the request uses native ``tools`` (local Ollama, ``tool_call_mode: native``)."""
     from agentlib.llm.calls import normalize_tool_call_mode
 
-    if normalize_tool_call_mode(tool_call_mode) != "native":
-        return False
-    if primary_profile is not None and getattr(primary_profile, "backend", "") == "hosted":
-        return False
-    return True
+    return normalize_tool_call_mode(tool_call_mode) == "native"
 
 
 _WORK_RULES = (
@@ -237,7 +233,9 @@ def environment_block(
         )
     pp = primary_profile
     if pp is not None and getattr(pp, "backend", "") == "hosted":
-        lines.append(f"- You are the model {getattr(pp, 'model', '')!r} (hosted API).")
+        from agentlib.llm.openai_compat import server_label
+
+        lines.append(f"- You are the model {getattr(pp, 'model', '')!r}, served by {server_label(getattr(pp, 'base_url', ''))}.")
     elif (ollama_model or "").strip():
         lines.append(f"- You are the model {ollama_model!r}, running locally with Ollama.")
     return "\n".join(lines)

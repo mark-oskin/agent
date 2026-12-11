@@ -114,7 +114,7 @@ SETTING_HELP: dict = {
     "auto_save": "Save the whole session after every turn and on quit (/session load autosave, or --resume).",
     "context_manager": "Summarise older messages when the conversation nears the context window.",
     "context_tokens": "Context window size in tokens (0: detect it from the model).",
-    "hosted_context_tokens": "Context window assumed for hosted models (0: 131072).",
+    "hosted_context_tokens": "Context window for a model on an OpenAI-compatible server such as omlx (0: what the server reports for the model, else 131072).",
     "ollama_context_tokens": "Context window requested from Ollama (0: all the model has).",
     "context_trigger": "Fraction of the context window at which older messages are summarised.",
     "context_target": "Fraction of the context window to shrink to when summarising.",

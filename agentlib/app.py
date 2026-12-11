@@ -251,7 +251,20 @@ class AgentApp:
         """
         explicit = self.settings_get_int(("agent", "context_tokens"), 0)
         if profile is not None and getattr(profile, "backend", "") == "hosted":
-            return (explicit if explicit > 0 else self.settings_get_int(("agent", "hosted_context_tokens"), 131072)), None
+            # What the user set, limited to what the server says the model has; else the
+            # model's own size as the server reports it (omlx, vLLM, llama.cpp); else 131072.
+            from agentlib.llm import openai_compat
+
+            model = str(getattr(profile, "model", "") or "")
+            model_max = openai_compat.model_context(
+                str(getattr(profile, "base_url", "") or ""), str(getattr(profile, "api_key", "") or ""), model
+            )
+            if explicit > 0:
+                return self._within_model_limit(explicit, model_max, model, "context_tokens"), None
+            configured = self.settings_get_int(("agent", "hosted_context_tokens"), 0)
+            if configured > 0:
+                return self._within_model_limit(configured, model_max, model, "hosted_context_tokens"), None
+            return (model_max or 131072), None
         ro = getattr(profile, "request_options", None) or {}
         try:
             ro_ctx = int(ro.get("num_ctx") or 0)
@@ -646,6 +659,17 @@ class AgentApp:
     def context_window_if_known(self, profile=None) -> Optional[int]:
         """The context window when it can be told without asking Ollama (safe on a UI thread)."""
         hosted = profile is not None and getattr(profile, "backend", "") == "hosted"
+        if hosted:
+            from agentlib.llm import openai_compat
+
+            if not openai_compat.context_is_cached(str(getattr(profile, "base_url", "") or "")):
+                for n in (
+                    self.settings_get_int(("agent", "context_tokens"), 0),
+                    self.settings_get_int(("agent", "hosted_context_tokens"), 0),
+                ):
+                    if n > 0:
+                        return n
+                return None
         if not hosted:
             model = effective_ollama_model_from_profile(profile, self.ollama_model())
             key = (self.ollama_base_url(), (model or "").strip())
@@ -1309,7 +1333,11 @@ class AgentApp:
     def describe_llm_profile_short(p: LlmProfile) -> str:
         if p.backend != "hosted":
             return "ollama"
-        key = "set" if (p.api_key or "").strip() else "missing"
+        from agentlib.llm import openai_compat
+
+        if openai_compat.is_local_omlx(p.base_url):
+            return f"omlx ({p.model!r})"
+        key = "set" if openai_compat.api_key_for(p.base_url, p.api_key) else "none"
         return f"hosted {p.model!r} @ {p.base_url!r} (api_key: {key})"
 
     def format_session_primary_llm_line(self, p: LlmProfile) -> str:

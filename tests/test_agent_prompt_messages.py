@@ -60,15 +60,16 @@ def test_json_system_message_lists_only_enabled_tools():
     assert system.rstrip().endswith("Respond with JSON only. No other text.")
 
 
-def test_json_protocol_used_for_hosted_primary_even_in_native_mode():
+def test_an_openai_compatible_server_follows_tool_call_mode_like_ollama():
     from agentlib.llm.profile import LlmProfile
 
-    system = _system(
+    kw = dict(
         cloud=True,
         primary_profile=LlmProfile(backend="hosted", base_url="https://x/v1", model="m", api_key="k"),
         enabled_tools=frozenset({"search_web"}),
-        tool_call_mode="native",
     )
+    assert _JSON_SHAPE not in _system(tool_call_mode="native", **kw)
+    system = _system(tool_call_mode="json", **kw)
     assert _JSON_SHAPE in system and "- search_web: " in system
 
 

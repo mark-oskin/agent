@@ -778,7 +778,7 @@ def test_set_model_and_reviewer(monkeypatch):
     assert "reviewer = off" in run("/set reviewer off")
     assert not session.second_opinion_on
     assert "reviewer = " in run("/set reviewer on") and session.second_opinion_on
-    out = run("/set model local-llm:latest")
+    out = run("/set model ollama local-llm:latest")
     assert "local-llm:latest" in out and session.primary_profile.backend == "ollama"
     run("/reset model")
     assert _app.settings.get_str(("ollama", "model")) == "qwen3.6:latest"
@@ -897,8 +897,13 @@ def test_interactive_show_model_info_calls_ollama_api_show(monkeypatch):
     assert "modelfile" in out and "FROM dummy" in out
 
 
-def test_interactive_show_model_info_rejects_hosted_primary(monkeypatch):
-    lines = ["/show model x:latest info", "/quit"]
+def test_interactive_show_model_info_asks_an_openai_compatible_server(monkeypatch):
+    from agentlib.llm import openai_compat
+
+    monkeypatch.setattr(
+        openai_compat, "list_models", lambda *a, **k: [{"id": "gpt-4o-mini", "max_model_len": 128000}]
+    )
+    lines = ["/show model gpt-4o-mini info", "/show model x:latest info", "/quit"]
     buf = io.StringIO()
     with redirect_stdout(buf):
         _app, session = build_test_session(monkeypatch, verbose=0)
@@ -906,8 +911,8 @@ def test_interactive_show_model_info_rejects_hosted_primary(monkeypatch):
             backend="hosted", base_url="https://api.example/v1", model="gpt-4o-mini"
         )
         run_session_lines(session, lines)
-    out = buf.getvalue().lower()
-    assert "not ollama" in out or "local ollama" in out
+    out = buf.getvalue()
+    assert '"max_model_len": 128000' in out and "no model named 'x:latest'" in out
 
 
 def test_interactive_source_reads_and_executes_lines(tmp_path, monkeypatch):

@@ -581,6 +581,8 @@ def merge_hosted_stream_chunks(
     """Merge OpenAI-style chat completion SSE into one assistant message dict."""
     acc = {"role": "assistant", "content": "", "thinking": ""}
     tool_calls = None
+    usage = None
+    finished = False
     show_thinking = show_thinking_enabled()
     vis = _VisibleStreamState(cpt_estimator=chars_per_token_estimator)
     for data in sse_iter:
@@ -588,8 +590,12 @@ def merge_hosted_stream_chunks(
             continue
         if data.get("_sse_done"):
             break
+        if isinstance(data.get("usage"), dict):
+            usage = data["usage"]  # its own last chunk, or riding on the final one
         choices = data.get("choices") or []
         if not choices:
+            continue
+        if finished:
             continue
         choice0 = choices[0] if isinstance(choices[0], dict) else {}
         delta = choice0.get("delta") or {}
@@ -624,9 +630,12 @@ def merge_hosted_stream_chunks(
                 vis.tool_mode = True
         if choice0.get("finish_reason") is not None:
             _emit_gen_rate(vis, stream_user_visible=stream_user_visible)
-            break
+            acc["finish_reason"] = choice0.get("finish_reason")
+            finished = True  # keep reading: the usage chunk comes after this one
     vis.finish_thinking()
     vis.finish_answer_stream(stream_user_visible=stream_user_visible)
     if tool_calls is not None:
         acc["tool_calls"] = tool_calls
-    return acc, None, vis.streamed_content
+    from agentlib.llm.openai_compat import usage_in_agent_shape
+
+    return acc, usage_in_agent_shape(usage), vis.streamed_content

@@ -95,7 +95,7 @@ class CharsPerTokenEstimator:
         if self.calibration_observations <= 0:
             return (
                 f"Token estimate heuristic: ~{cpt:.1f} chars/token (default {DEFAULT_CHARS_PER_TOKEN:g}; "
-                "not calibrated yet — needs an Ollama completion with eval_count)."
+                "not calibrated yet — needs a reply that reports its token counts)."
             )
         last = self.last_observed_chars_per_token
         last_bit = f"; last completion ~{last:.1f} chars/token" if last is not None else ""
