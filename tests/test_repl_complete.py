@@ -150,6 +150,10 @@ def test_tui_tab_complete_lists_ambiguous():
             app = pilot.app
             pr = app.query_one("#prompt", TextArea)
             lane = app._active_lane
+            # Whatever backend this computer's own settings select, complete Ollama names here.
+            from agentlib.llm.profile import default_primary_llm_profile
+
+            app._sessions[lane].primary_profile = default_primary_llm_profile()
             app._sessions[lane].repl_completion_ollama_models = (
                 "alpha:1",
                 "beta:2",

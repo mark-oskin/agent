@@ -274,3 +274,19 @@ def test_salvaged_tool_call_runs(monkeypatch):
     out = sess.execute_line("look")
     assert out["answer"] == "ok"
     assert any("zzz_nothing_here" in str(m.get("content")) and m.get("role") != "assistant" for m in sess.messages)
+
+
+def test_progress_lines_show_paths_inside_the_working_directory_as_relative(tmp_path, monkeypatch):
+    from agentlib.session_context import session_scope
+    from agentlib.tools.progress import tool_progress_message
+
+    class S:
+        session_cwd = str(tmp_path)
+
+    inside = str(tmp_path / "src" / "main.py")
+    assert tool_progress_message("read_file", {"path": inside}).startswith("Tool: read_file path='/")  # no session: unchanged
+    with session_scope(S()):
+        assert tool_progress_message("read_file", {"path": inside}) == "Tool: read_file path='src/main.py'"
+        assert "path='.'" in tool_progress_message("list_directory", {"path": str(tmp_path)})
+        assert "path='/etc/hosts'" in tool_progress_message("read_file", {"path": "/etc/hosts"})
+        assert "path='notes.txt'" in tool_progress_message("edit_file", {"path": "notes.txt"})

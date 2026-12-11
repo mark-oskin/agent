@@ -11,6 +11,29 @@ def _clip(s: object, max_len: int = 120) -> str:
     return t
 
 
+def _shown_path(path: object) -> object:
+    """A path inside the working directory, shown relative to it (shorter to read)."""
+    if not isinstance(path, str) or not path.startswith("/"):
+        return path
+    try:
+        import os
+
+        from agentlib.session_context import current_session
+
+        sess = current_session()
+        cwd = os.path.realpath(getattr(sess, "session_cwd", "") or "") if sess is not None else ""
+        if not cwd or cwd == "/":
+            return path
+        real = os.path.realpath(path)
+        if real == cwd:
+            return "."
+        if real.startswith(cwd.rstrip("/") + "/"):
+            return real[len(cwd.rstrip("/")) + 1 :]
+    except Exception:
+        pass
+    return path
+
+
 def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str = "") -> str:
     """Compact, useful progress line for verbose=0 heartbeats."""
     t = (tool or "").strip()
@@ -26,15 +49,15 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
             return f"Tool: fetch_page urls={_clip(ulist)!r}"
         return f"Tool: fetch_page url={_clip(p.get('url'))!r}"
     if t == "read_file":
-        return f"Tool: read_file path={_clip(p.get('path'))!r}"
+        return f"Tool: read_file path={_clip(_shown_path(p.get('path')))!r}"
     if t == "grep":
         glo = p.get("glob_pattern") if p.get("glob_pattern") is not None else p.get("glob")
         return (
-            f"Tool: grep pattern={_clip(p.get('pattern'))!r} path={_clip(p.get('path'))!r} "
+            f"Tool: grep pattern={_clip(p.get('pattern'))!r} path={_clip(_shown_path(p.get('path')))!r} "
             f"glob={_clip(glo)!r}"
         )
     if t == "list_directory":
-        return f"Tool: list_directory path={_clip(p.get('path'))!r}"
+        return f"Tool: list_directory path={_clip(_shown_path(p.get('path')))!r}"
     if t == "find_files":
         return f"Tool: find_files pattern={_clip(p.get('pattern'))!r}"
     if t == "task_list":
@@ -42,20 +65,20 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
     if t == "ask_user":
         return "Waiting for your answer"
     if t == "edit_file":
-        return f"Tool: edit_file path={_clip(p.get('path'))!r}"
+        return f"Tool: edit_file path={_clip(_shown_path(p.get('path')))!r}"
     if t == "run_command":
         return f"Tool: run_command command={_clip(p.get('command'))!r}"
     if t == "write_file":
-        return f"Tool: write_file path={_clip(p.get('path'))!r}"
+        return f"Tool: write_file path={_clip(_shown_path(p.get('path')))!r}"
     if t == "replace_text":
         return (
-            f"Tool: replace_text path={_clip(p.get('path'))!r} "
+            f"Tool: replace_text path={_clip(_shown_path(p.get('path')))!r} "
             f"pattern={_clip(p.get('pattern'))!r}"
         )
     if t == "download_file":
         return (
             f"Tool: download_file url={_clip(p.get('url'))!r} "
-            f"path={_clip(p.get('path'))!r}"
+            f"path={_clip(_shown_path(p.get('path')))!r}"
         )
     if t == "use_git":
         op = _clip(p.get("op") or p.get("operation"))
