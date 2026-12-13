@@ -22,13 +22,14 @@ def test_read_file_small_file_is_returned_exactly(tmp_path):
 
 def test_read_file_pages_long_files(tmp_path):
     path = _numbered(tmp_path, 2500)
-    first = tb.read_file(path)
-    assert first.startswith("line 1\n")
-    assert first.endswith("[Showing lines 1-1000 of 2500. To read more, call read_file with offset=1001.]")
+    assert tb.read_file(path).endswith("line 2500\n") and "[Showing" not in tb.read_file(path)  # it fits: all of it
     nxt = tb.read_file(path, 1001, 3)
     assert nxt == "line 1001\nline 1002\nline 1003\n[Showing lines 1001-1003 of 2500. To read more, call read_file with offset=1004.]"
     assert tb.read_file(path, -2) == "line 2499\nline 2500\n[Showing lines 2499-2500 of 2500.]"
     assert tb.read_file(path, 9999).startswith("Read error: offset 9999 is past the end")
+    first = tb.read_file(_numbered(tmp_path, 6000))  # more lines than one result holds
+    assert first.startswith("line 1\n")
+    assert first.endswith("[Showing lines 1-5000 of 6000. To read more, call read_file with offset=5001.]")
 
 
 def test_read_file_respects_character_budget_at_line_boundaries(tmp_path):

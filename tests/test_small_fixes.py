@@ -326,3 +326,14 @@ def test_automatic_saves_are_per_directory_and_not_shared_by_two_running_program
     with open(here, "w") as f:
         json.dump({"kind": SF.KIND, "version": 1, "pid": 999999, "agents": [{"name": "main", "messages": []}]}, f)
     assert SF.latest_autosave() == here and SF.resolve_path("autosave", str(home)) == here
+
+
+def test_read_file_progress_lines_say_which_lines():
+    from agentlib.tools.progress import tool_progress_message as line
+
+    assert line("read_file", {"path": "a.py"}).endswith("path='a.py'")
+    assert line("read_file", {"path": "a.py", "offset": 201}).endswith("path='a.py' from line 201")
+    assert line("read_file", {"path": "a.py", "offset": 201, "limit": 200}).endswith("path='a.py' lines 201-400")
+    assert line("read_file", {"path": "a.py", "limit": 50}).endswith("path='a.py' first 50 lines")
+    assert line("read_file", {"path": "a.py", "offset": "-20"}).endswith("path='a.py' last 20 lines")
+    assert line("read_file", {"path": "a.py", "offset": "x", "limit": 0}).endswith("path='a.py'")

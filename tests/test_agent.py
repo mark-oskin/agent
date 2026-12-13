@@ -1293,7 +1293,7 @@ def test_parse_prose_json_embedded():
 
 def test_step_limit_message(monkeypatch):
     """If model never answers, main prints step limit message."""
-    responses = [json.dumps({"action": "tool_call", "tool": "search_web", "parameters": {"query": "q"}})] * 40
+    responses = [json.dumps({"action": "tool_call", "tool": "search_web", "parameters": {"query": "q"}})] * 80
     out = run_main(
         monkeypatch,
         ["q"],
@@ -1302,6 +1302,21 @@ def test_step_limit_message(monkeypatch):
         stub_search_web=lambda q: "[Web results]\nLink: https://a.test\nTitle: t\nSnippet: s\n",
     )
     assert "step limit" in out.lower()
+    assert 'Say "continue" to go on' in out and "/set max_agent_steps" in out
+
+
+def test_at_the_step_limit_the_model_reports_what_it_did(monkeypatch):
+    call = json.dumps({"action": "tool_call", "tool": "search_web", "parameters": {"query": "q"}})
+    report = json.dumps({"action": "answer", "answer": "Read two files so far; executor.py is left."})
+    out = run_main(
+        monkeypatch,
+        ["q"],
+        [call] * 60 + [report],
+        route_web=None,
+        stub_search_web=lambda q: "[Web results]\nLink: https://a.test\nTitle: t\nSnippet: s\n",
+    )
+    assert "Read two files so far; executor.py is left." in out
+    assert "Stopped at the limit of 60 steps" in out and "Unable to complete" not in out
 
 
 def test_web_required_step_limit_when_never_strong_search(monkeypatch):

@@ -98,7 +98,7 @@ def list_directory(path):
 
 
 LIST_DIRECTORY_MAX_ENTRIES = 500
-READ_FILE_DEFAULT_LIMIT = 1000
+READ_FILE_DEFAULT_LIMIT = 5000
 READ_FILE_DEFAULT_MAX_CHARS = 100_000
 
 
@@ -124,7 +124,7 @@ def read_file(path, offset=None, limit=None, max_chars=None):
     Read a text file, a window of lines at a time.
 
     ``offset`` is the first line (1-based); a negative offset counts from the end (``-20`` is
-    the last 20 lines). ``limit`` is the number of lines (default 1000). The window is also cut
+    the last 20 lines). ``limit`` is the number of lines (default 5000). The window is also cut
     at a line boundary to fit ``max_chars``. A file that fits is returned exactly as stored;
     a partial read ends with a note giving the line range and the offset for the next call.
     """

@@ -460,7 +460,7 @@ def test_show_lists_changed_settings_one_setting_a_group_or_all(tmp_path, monkey
     group = run("/show ollama")
     assert "ollama.host = http://h:1" in group and "ollama.debug = off" in group
     everything = run("/show all")
-    assert "max_agent_steps = 30" in everything and "Most model calls in one request." in everything
+    assert "max_agent_steps = 60" in everything and "Most model calls in one request." in everything
     assert "No setting named 'streeming'. Did you mean: streaming?" in run("/show streeming")
 
 
@@ -477,7 +477,7 @@ def test_set_checks_names_types_and_values(tmp_path, monkeypatch):
     assert "tool_call_mode is one of: native, json" in run("/set tool_call_mode xml")
     assert "No setting named 'nope'" in run("/set nope 1")
     assert "Usage: /set streaming VALUE   (now: on)" in run("/set streaming")
-    assert "max_agent_steps = 30" in run("/reset max_agent_steps")
+    assert "max_agent_steps = 60" in run("/reset max_agent_steps")
     # Settings another command owns are not given a second route.
     assert "/mcp enable" in run("/set mcp_enabled on")
     assert "/set model NAME" in run("/set ollama.model x")

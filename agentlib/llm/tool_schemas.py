@@ -88,7 +88,7 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             },
             "limit": {
                 "type": "integer",
-                "description": "Maximum number of lines to read.",
+                "description": "Most lines to return. Leave it out to get as much of the file as fits in one result.",
                 "minimum": 1,
             },
         },

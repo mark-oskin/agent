@@ -63,7 +63,7 @@ The model can run these commands itself through the **`session_command`** tool: 
 | **`tool_call_mode`** | `native`, `json` | How tools are called: the Ollama tools API, or JSON in the reply. |
 | **`web_verification`** | `on`, `off` | Check before each answer whether it needs the web, and hold it until a page has been read. Costs 2–3 extra model calls per request. |
 | **`skill`** | a skill name, `off` | The skill sessions start with: see [Skills](skills.md). |
-| **`max_agent_steps`** | number | Most model calls in one request. |
+| **`max_agent_steps`** | number | Most model calls in one request (default 60). At the limit the model is asked for a report of what it did and what is left, and "continue" carries on from there. |
 | **`max_ask_user`** | number | Most questions the model may ask you per request (`0`: no limit). To stop questions entirely: `/tools disable ask_user`. |
 | **`context_manager`** | `on`, `off` | Summarise older messages when the conversation nears the context window. Tuned by `context_tokens`, `context_trigger`, `context_target`, `context_keep_tail`. |
 | **`search_web_backend`** | `ddg`, `searxng`, `brave` | The web search engine. |

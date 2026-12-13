@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+from typing import Optional
+
 from agentlib.coercion import scalar_to_str
 from agentlib.tools.websearch import search_backend_banner_line
 
@@ -9,6 +11,25 @@ def _clip(s: object, max_len: int = 120) -> str:
     if len(t) > max_len:
         return t[: max_len - 1] + "…"
     return t
+
+
+def _line_range(offset: object, limit: object) -> str:
+    """`` lines 201-400`` and the like for a read that names where it starts or how much it wants."""
+
+    def whole(v: object) -> Optional[int]:
+        try:
+            return int(str(v).strip())
+        except (TypeError, ValueError):
+            return None
+
+    off, lim = whole(offset), whole(limit)
+    if lim is not None and lim < 1:
+        lim = None
+    if off is None or off == 0 or off == 1:
+        return f" first {lim} lines" if lim else ""
+    if off < 0:
+        return f" last {-off} lines"
+    return f" lines {off}-{off + lim - 1}" if lim else f" from line {off}"
 
 
 def _shown_path(path: object) -> object:
@@ -49,7 +70,8 @@ def tool_progress_message(tool: str, params: dict, *, search_backend_banner: str
             return f"Tool: fetch_page urls={_clip(ulist)!r}"
         return f"Tool: fetch_page url={_clip(p.get('url'))!r}"
     if t == "read_file":
-        return f"Tool: read_file path={_clip(_shown_path(p.get('path')))!r}"
+        # A long file is read in parts; without the lines, the parts look like one call repeated.
+        return f"Tool: read_file path={_clip(_shown_path(p.get('path')))!r}{_line_range(p.get('offset'), p.get('limit'))}"
     if t == "grep":
         glo = p.get("glob_pattern") if p.get("glob_pattern") is not None else p.get("glob")
         return (

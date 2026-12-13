@@ -168,6 +168,12 @@ def _transcript_append_assistant_user(
     messages.append({"role": "user", "content": user_content})
 
 
+STEP_LIMIT_REPORT_REQUEST = (
+    "[You have used all the steps allowed for one request, so you cannot call another tool now. "
+    "Reply in plain text: what you have done and found so far, and what is still left to do. "
+    "The user can ask you to continue.]"
+)
+
 _SAME_SEARCH_RESULTS_NOTE = (
     "[Note: this search found no pages you have not already been given in this turn. "
     "Rewording the query again will not find more. Answer from the pages you have; if they "
@@ -1144,18 +1150,50 @@ def run_agent_conversation_turn(
                     ),
                 }
             )
-        else:
+        elif web_required:
             sink_emit(
                 {
                     "type": "output",
                     "text": (
-                        "Unable to complete the request within the step limit."
-                        if not web_required
-                        else (
-                            "Unable to complete web verification within the step/tool budget. "
-                            "Try again with a more specific query or provide a source URL to fetch."
-                        )
+                        "Unable to complete web verification within the step/tool budget. "
+                        "Try again with a more specific query or provide a source URL to fetch."
                     ),
                 }
             )
+        else:
+            # Out of steps with work done. Ask once more, for a report instead of another tool
+            # call, so the work is not lost; the conversation is kept, so "continue" goes on.
+            how_to_go_on = (
+                f"(Stopped at the limit of {step_limit} steps for one request. Say \"continue\" to "
+                "go on from here; /set max_agent_steps N raises the limit.)"
+            )
+            messages.append({"role": "user", "content": STEP_LIMIT_REPORT_REQUEST})
+            report = ""
+            try:
+                response_text = deps.call_ollama_chat(
+                    messages_for_agent_api_call(messages, agent_system_message or ""),
+                    primary_profile,
+                    api_et,
+                    verbose=verbose,
+                    include_second_opinion=include_second_opinion,
+                )
+                raw_ollama_msg = consume_last_ollama_raw_message()
+                response_data = deps.parse_agent_json(response_text)
+                consume_last_json_parse_note()
+                if response_data.get("action") == "answer" and isinstance(response_data.get("answer"), str):
+                    report = response_data["answer"].strip()
+            except Exception:
+                report = ""
+            if report:
+                messages.append({"role": "assistant", "content": report})
+                if print_answer and not llm_streaming.assistant_answer_was_streamed():
+                    sink_emit({"type": "answer", "text": report})
+                sink_emit({"type": "output", "text": how_to_go_on})
+                final_answer = report
+                answered = True
+            else:
+                messages.pop()  # the request for a report got none; leave the conversation as it was
+                sink_emit(
+                    {"type": "output", "text": "Unable to complete the request within the step limit. " + how_to_go_on}
+                )
     return answered, final_answer

@@ -56,7 +56,7 @@ DEFAULT_SETTINGS: dict = {
         "router_transcript_max_messages": 80,
         "web_verification": False,
         "max_ask_user": 0,
-        "max_agent_steps": 30,
+        "max_agent_steps": 60,
         "max_agent_steps_web": 15,
         "max_tool_calls_web": 15,
         "max_fetch_page_web": 15,
