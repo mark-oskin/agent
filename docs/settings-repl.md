@@ -57,6 +57,7 @@ The model can run these commands itself through the **`session_command`** tool: 
 | **`reviewer`** | `off`, `on`, `NAME`, or `hosted URL MODEL [API_KEY]` | The second-opinion model. |
 | **`thinking`** | `off`, `on`, `low`, `medium`, `high` | Ask the model to reason before answering. |
 | **`show_thinking`** | `on`, `off` | Show that reasoning. Separate from `thinking`: the model can think without you seeing it. |
+| **`thinking_panel`** | `auto`, `always` | In `agent_tui`, when the reasoning panel is open. `auto`: only while the model reasons. `always`: it stays open, keeps the last reasoning after the answer, and is emptied by your next message. |
 | **`streaming`** | `on`, `off` | Show reply text while the model writes it; off shows only the finished answer. |
 | **`verbose`** | `0` to `3` | Diagnostic output level. |
 | **`tool_call_mode`** | `native`, `json` | How tools are called: the Ollama tools API, or JSON in the reply. |

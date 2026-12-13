@@ -205,3 +205,59 @@ def test_display_options_default_on_and_unknown_prefs_names_are_reported():
     assert st.get_bool(("agent", "streaming"), True) is False
     assert unknown == ["agent.stream_thinking", "agent.show_draft"]
     assert "show_draft" not in st.as_groups_dict()["agent"]
+
+
+def test_tui_thinking_panel_can_stay_open(monkeypatch, tmp_path):
+    pytest.importorskip("textual")
+    monkeypatch.setenv("HOME", str(tmp_path))
+    import agent_tui
+
+    think = {"type": "thinking", "text": "Two plus two.", "partial": True, "end": ""}
+    seen: dict = {}
+
+    async def run():
+        app = agent_tui.AgentTuiApp(agent_specs=["Agent 1"])
+        async with app.run_test(size=(100, 40)) as pilot:
+            await pilot.pause()
+            lane, log = app._lane_verticals[0], app._thinking_logs[0]
+
+            def shown():
+                return "thinking_open" in lane.classes, " ".join(ln.text for ln in log.lines).strip()
+
+            def turn():
+                app._prepare_turn_ui(0, "what is 2+2?")
+                for ev in (think, {"type": "thinking_done"}, {"type": "final_answer", "text": "4"}):
+                    app._dispatch_emit(0, dict(ev))
+
+            # The default: open only while the model reasons.
+            seen["closed at start"] = shown()
+            app._prepare_turn_ui(0, "what is 2+2?")
+            app._dispatch_emit(0, dict(think))
+            await pilot.pause()  # the panel has just appeared; its text is drawn once it has a size
+            seen["open while reasoning"] = shown()
+            app._dispatch_emit(0, {"type": "final_answer", "text": "4"})
+            seen["closed after the answer"] = shown()
+
+            app._sessions[0].execute_line("/set thinking_panel always")
+            app._apply_thinking_pin()
+            seen["open with nothing in it"] = shown()
+            turn()
+            await pilot.pause()
+            seen["keeps the reasoning after the answer"] = shown()
+            app._prepare_turn_ui(0, "and 3+3?")
+            seen["emptied by the next question"] = shown()
+
+            app._sessions[0].execute_line("/set thinking_panel auto")
+            app._apply_thinking_pin()
+            seen["closed again"] = shown()
+
+    asyncio.run(run())
+    assert seen == {
+        "closed at start": (False, ""),
+        "open while reasoning": (True, "Two plus two."),
+        "closed after the answer": (False, ""),
+        "open with nothing in it": (True, ""),
+        "keeps the reasoning after the answer": (True, "Two plus two."),
+        "emptied by the next question": (True, ""),
+        "closed again": (False, ""),
+    }

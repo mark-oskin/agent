@@ -289,6 +289,7 @@ For models that support it, the agent can send a **`think`** field. The reasonin
 
 - `/set thinking off|on|low|medium|high`
 - `/set show_thinking off` hides the reasoning (the model still thinks); `on` shows it again
+- `/set thinking_panel always` keeps `agent_tui`'s reasoning panel open, with the last reasoning in it, instead of only while the model reasons; `auto` is the default
 
 Some model families (e.g. `gpt-oss:*`) expect a **level**; for them `/set thinking on` means `medium`.
 

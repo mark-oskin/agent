@@ -29,6 +29,7 @@ DEFAULT_SETTINGS: dict = {
         "thinking": "off",
         "streaming": True,
         "show_thinking": True,
+        "thinking_panel": "auto",
         "tool_call_mode": "native",
         "search_web_max_results": 5,
         "search_web_backend": "ddg",
@@ -96,6 +97,7 @@ SETTING_HELP: dict = {
     "thinking": "Ask the model to reason before answering: off, on, low, medium or high.",
     "streaming": "Show reply text while the model writes it.",
     "show_thinking": "Show the model's reasoning when it sends any.",
+    "thinking_panel": "agent_tui's reasoning panel: auto (open only while the model reasons) or always (stays open and keeps the last reasoning).",
     "tool_call_mode": "How tools are called: native (Ollama tools API) or json (JSON in the reply).",
     "search_web_max_results": "Results returned by one web search.",
     "search_web_backend": "Search engine: ddg, searxng or brave.",
@@ -135,6 +137,7 @@ SETTING_HELP: dict = {
 # Settings that only accept one of a fixed set of values.
 SETTING_CHOICES: dict = {
     "thinking": ("off", "on", "low", "medium", "high"),
+    "thinking_panel": ("auto", "always"),
     "tool_call_mode": ("native", "json"),
     "search_web_backend": ("ddg", "searxng", "brave"),
     "browser_engine": ("chromium", "webkit"),

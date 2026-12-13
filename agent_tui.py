@@ -525,6 +525,14 @@ class AgentTuiApp(App[None]):
         height: 33%;
         min-height: 6;
     }
+    .lane-pane.thinking_open.thinking_pinned .thinking_panel {
+        height: 35%;
+        min-height: 6;
+    }
+    .lane-pane.thinking_open.thinking_pinned .chat_lane {
+        height: 65%;
+        min-height: 8;
+    }
     .chat_log {
         height: 1fr;
         border: none;
@@ -712,6 +720,8 @@ class AgentTuiApp(App[None]):
 
     def on_mount(self) -> None:
         self._apply_theme_choice()
+        # /set, a loaded settings file or a loaded session can change this at any time.
+        self.set_interval(0.5, self._apply_thinking_pin)
         from agentlib import build_embedded_session
         from agentlib.llm.profile import LlmProfile
         from tools import agents as agents_tools
@@ -1063,8 +1073,37 @@ class AgentTuiApp(App[None]):
             lane_node.add_class("thinking_open")
             self._scroll_chat_to_end(lane)
 
-    def _hide_thinking_panel(self, lane: int) -> None:
+    def _thinking_pinned(self) -> bool:
+        """``/set thinking_panel always``: the panel stays open and keeps the last reasoning."""
+        app = self._embed_app
+        if app is None:
+            return False
+        try:
+            return app.settings.get_str(("agent", "thinking_panel"), default="auto") == "always"
+        except Exception:
+            return False
+
+    def _apply_thinking_pin(self) -> None:
+        """Bring every pane in line with the ``thinking_panel`` setting (it can change at any time)."""
+        pinned = self._thinking_pinned()
+        for lane, node in enumerate(self._lane_verticals):
+            if pinned == ("thinking_pinned" in node.classes):
+                continue
+            if pinned:
+                node.add_class("thinking_pinned", "thinking_open")
+                self._scroll_chat_to_end(lane)
+            else:
+                node.remove_class("thinking_pinned")
+                if not self._thinking_follow.get(lane):
+                    self._hide_thinking_panel(lane)
+
+    def _hide_thinking_panel(self, lane: int, *, new_turn: bool = False) -> None:
+        """Close the panel. When it is pinned open it stays, and is emptied only for a new turn."""
         lane_node = self._lane_verticals[lane]
+        if "thinking_pinned" in lane_node.classes and self._thinking_pinned():
+            if new_turn:
+                self._thinking_logs[lane].clear()
+            return
         was_open = "thinking_open" in lane_node.classes
         lane_node.remove_class("thinking_open")
         self._thinking_logs[lane].clear()
@@ -1764,7 +1803,7 @@ class AgentTuiApp(App[None]):
         self._chat_block_end.pop(lane, None)
         self._thinking_buf[lane] = ""
         self._thinking_follow[lane] = False
-        self._hide_thinking_panel(lane)
+        self._hide_thinking_panel(lane, new_turn=True)
         # From the history, so what was said before a compaction is shown as well.
         said = [
             (m.get("role"), m.get("content"))
@@ -2468,7 +2507,7 @@ class AgentTuiApp(App[None]):
         self._lane_gen_tok_s.pop(lane, None)
         self._thinking_buf[lane] = ""
         self._thinking_follow[lane] = False
-        self._hide_thinking_panel(lane)
+        self._hide_thinking_panel(lane, new_turn=True)
         return seq
 
     def _show_lane(self, index: int) -> None:
