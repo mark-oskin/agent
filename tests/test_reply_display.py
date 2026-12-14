@@ -251,6 +251,13 @@ def test_tui_thinking_panel_can_stay_open(monkeypatch, tmp_path):
             app._apply_thinking_pin()
             seen["closed again"] = shown()
 
+            # Ctrl+T sets both settings: shown and kept open, or put away.
+            st = app._embed_app.settings
+            await pilot.press("ctrl+t")
+            seen["ctrl+t shows"] = (shown()[0], st.get_str(("agent", "thinking_panel")), st.get_bool(("agent", "show_thinking")))
+            await pilot.press("ctrl+t")
+            seen["ctrl+t hides"] = (shown()[0], st.get_str(("agent", "thinking_panel")), st.get_bool(("agent", "show_thinking")))
+
     asyncio.run(run())
     assert seen == {
         "closed at start": (False, ""),
@@ -260,4 +267,6 @@ def test_tui_thinking_panel_can_stay_open(monkeypatch, tmp_path):
         "keeps the reasoning after the answer": (True, "Two plus two."),
         "emptied by the next question": (True, ""),
         "closed again": (False, ""),
+        "ctrl+t shows": (True, "always", True),
+        "ctrl+t hides": (False, "auto", False),
     }

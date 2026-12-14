@@ -64,6 +64,8 @@ The **first startup agent** (the initial ``Agent 1`` label unless you passed ``-
 
 While a turn is running, **Ctrl+C** opens a short prompt (**not** the old toast): press **Ctrl+C** again to send an
 interrupt to the worker (best-effort cancel), or press **any other key** to close the prompt and keep waiting.
+**Ctrl+T** shows the thinking panel and keeps it open, or hides it (sets ``thinking_panel`` and ``show_thinking``).
+
 **Ctrl+Q** quits the app when no modal is open.
 """
 
@@ -452,6 +454,7 @@ class AgentTuiApp(App[None]):
         Binding("ctrl+up", "prompt_hist_prev", "", show=False, priority=True),
         Binding("ctrl+down", "prompt_hist_next", "", show=False, priority=True),
         Binding("ctrl+s", "toggle_sidebar", "Agents", show=True),
+        Binding("ctrl+t", "toggle_thinking", "Thinking", show=True, priority=True),
         Binding("tab", "repl_tab_complete", "", show=False, priority=True),
     ]
 
@@ -784,7 +787,7 @@ class AgentTuiApp(App[None]):
                     if model_part.strip()
                     else " — [dim]default model[/dim]"
                 )
-                + "\n[dim]Ctrl+Q quit · Ctrl+S agents · /help[/dim]"
+                + "\n[dim]Ctrl+Q quit · Ctrl+S agents · Ctrl+T thinking · /help[/dim]"
             )
             chat.write(Text.from_markup(hint))
 
@@ -915,6 +918,20 @@ class AgentTuiApp(App[None]):
             sidebar.remove_class("sidebar-visible")
         else:
             sidebar.add_class("sidebar-visible")
+
+    def action_toggle_thinking(self) -> None:
+        """Ctrl+T: show the reasoning panel and keep it open, or put it away.
+
+        This sets ``thinking_panel`` and ``show_thinking`` together (shown: ``always`` and on;
+        hidden: ``auto`` and off). Whether the model reasons at all is the ``thinking`` setting.
+        """
+        app = self._embed_app
+        if app is None:
+            return
+        show = not self._thinking_pinned()
+        app.settings.set(("agent", "thinking_panel"), "always" if show else "auto")
+        app.settings.set(("agent", "show_thinking"), show)
+        self._apply_thinking_pin()
 
     def repl_tab_complete_prompt(self, pr: TextArea) -> None:
         """Tab-complete slash commands in the prompt (same engine as CLI readline)."""
