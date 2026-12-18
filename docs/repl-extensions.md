@@ -36,7 +36,7 @@ Tokens after the **first `--` that follows the file path** are **load options**.
 - **`describe_repl_load_options() -> str`** (optional): human text for `/load … --help` and `/load info …`.
 - **Return value:** `None`, a single `str`, or a `list[str]` of REPL lines to run via `execute_line` after a successful load.
 
-Bundled examples: `extensions/queue_control.py`, `extensions/code.py` (see [Code pipeline extension](code-extension.md)).
+Bundled examples: `extensions/queue_control.py`, `extensions/code.py` (see [Code pipeline extension](code-extension.md)), and the experimental `extensions/creative.py` (see [Creative extension](creative-extension.md)).
 
 ---
 
