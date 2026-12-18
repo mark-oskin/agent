@@ -31,6 +31,7 @@ DEFAULT_SETTINGS: dict = {
         "show_thinking": True,
         "thinking_panel": "auto",
         "tool_call_mode": "native",
+        "hosted_api": "chat",
         "search_web_max_results": 5,
         "search_web_backend": "ddg",
         "search_enrich": True,
@@ -99,6 +100,7 @@ SETTING_HELP: dict = {
     "show_thinking": "Show the model's reasoning when it sends any.",
     "thinking_panel": "agent_tui's reasoning panel: auto (open only while the model reasons) or always (stays open and keeps the last reasoning).",
     "tool_call_mode": "How tools are called: native (Ollama tools API) or json (JSON in the reply).",
+    "hosted_api": "How an OpenAI-compatible server is called: chat (the whole conversation is sent on every model call) or responses (the server keeps the conversation and only what is new is sent).",
     "search_web_max_results": "Results returned by one web search.",
     "search_web_backend": "Search engine: ddg, searxng or brave.",
     "search_enrich": "Add today's date to searches about current events.",
@@ -139,6 +141,7 @@ SETTING_CHOICES: dict = {
     "thinking": ("off", "on", "low", "medium", "high"),
     "thinking_panel": ("auto", "always"),
     "tool_call_mode": ("native", "json"),
+    "hosted_api": ("chat", "responses"),
     "search_web_backend": ("ddg", "searxng", "brave"),
     "browser_engine": ("chromium", "webkit"),
 }

@@ -752,6 +752,7 @@ class AgentApp:
             for_agent_turn=for_agent_turn,
             include_second_opinion=include_second_opinion,
             num_ctx=self.context_window(prof)[1],
+            hosted_api=self.settings_get_str(("agent", "hosted_api"), "chat"),
         )
 
     def call_ollama_plaintext(self, messages: list, model: str) -> str:

@@ -52,6 +52,23 @@ The `thinking` setting (`off`, `on`, `low`, `medium`, `high`; off at first) is p
 
 Tools are sent as function definitions and the model's calls come back structured, as with Ollama. If a model handles that badly, `/set tool_call_mode json` has it write its action as JSON text.
 
+### Keeping the conversation on the server
+
+By default every model call sends the whole conversation (`/v1/chat/completions`). With a full 250,000-token context that is about a megabyte per call, and a request with many tool calls makes many calls. That costs nothing on the same computer, but it adds up when the server is elsewhere on the network.
+
+```text
+/set hosted_api responses
+```
+
+This uses `/v1/responses` instead. The server stores each reply, and the next call names it and sends only what was added since: your new message, or the result of a tool. The tool definitions (about 20 KB) still go with every call.
+
+- The whole conversation is sent on the first call, and again whenever the server's copy cannot be continued: after `/compact`, `/clear`, a loaded session, a change of model or tools, or a restart of the agent.
+- If the server has dropped the stored reply (it restarted, or made room), the agent sends everything again by itself.
+- `thinking` is sent as `reasoning.effort` (`none`, `low`, `medium`, `high`; `on` is `medium`), to any server, local or not.
+- Of the generation options, `temperature`, `top_p` and `max_tokens` are sent; the Responses API has no place for the others.
+
+It works with any server whose `/v1/responses` keeps state between calls, wherever it runs. A server that offers the endpoint but keeps nothing answers the second call with an error, and the agent then sends everything on every call, which is slower than `chat`.
+
 ## Other servers
 
 ```text

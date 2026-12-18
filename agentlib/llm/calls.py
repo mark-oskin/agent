@@ -350,6 +350,77 @@ def call_llm_json_content(
         return json.dumps({"_call_error": f"Ollama JSON call error: {e}"})
 
 
+# A server that no longer has the response a request names answers with one of these.
+_RESPONSE_STATE_GONE = (400, 404, 409, 410, 422)
+
+
+def _hosted_responses_round(
+    messages: list,
+    *,
+    base: str,
+    model: str,
+    headers: dict,
+    native_tools: Optional[list],
+    request_options: Optional[dict],
+    think_value: object,
+    merge_fn: Callable[..., Tuple[dict, Optional[dict], bool]],
+    stream_debug: bool,
+    verbose: int,
+) -> Tuple[dict, Optional[dict]]:
+    """One model call over ``/responses``: ``(message, usage)``.
+
+    Sends only what the server does not already hold when an earlier response covers the
+    start of the conversation, and the whole conversation when none does or when the server
+    has lost that response.
+    """
+    from agentlib.llm import responses_api
+
+    tools = responses_api.to_tools(native_tools)
+    sent = responses_api.plan(base, model, tools, responses_api.to_input_items(messages))
+    options: dict = {}
+    merge_hosted_request_options(options, request_options or {}, default_temperature=0.3)
+    while True:
+        body: dict = {"model": model, "input": sent.to_send, "stream": True, "store": True}
+        if sent.previous_id:
+            body["previous_response_id"] = sent.previous_id
+        if tools:
+            body["tools"] = tools
+        for src, dst in (("temperature", "temperature"), ("top_p", "top_p"), ("max_tokens", "max_output_tokens")):
+            if src in options:
+                body[dst] = options[src]
+        effort = responses_api.reasoning_effort(think_value)
+        if effort is not None:
+            body["reasoning"] = {"effort": effort}
+        if verbose >= 2:
+            sink_emit(
+                {
+                    "type": "debug",
+                    "text": f"[DEBUG] /responses: sending {len(sent.to_send)} of {len(sent.items)} conversation items"
+                    + (f" after {sent.previous_id}" if sent.previous_id else ""),
+                }
+            )
+        info: dict = {}
+        try:
+            with requests.post(f"{base}/responses", json=body, headers=headers, stream=True, timeout=600) as r:
+                raise_for_status_with_reason(r)
+                msg, usage, _ = merge_fn(
+                    responses_api.events_as_chat_chunks(llm_streaming.iter_openai_sse_data_objects(r), info),
+                    stream_chunks=stream_debug,
+                )
+        except HTTPError as e:
+            status = getattr(getattr(e, "response", None), "status_code", None)
+            if sent.previous_id and status in _RESPONSE_STATE_GONE:
+                responses_api.forget(base, model, sent.previous_id)
+                sent = sent.in_full()
+                continue
+            raise
+        break
+    msg = msg if isinstance(msg, dict) else {}
+    if info.get("status") == "completed":
+        responses_api.remember(base, model, sent, info.get("id") or "", msg)
+    return msg, usage
+
+
 def call_hosted_agent_chat(
     messages: list,
     *,
@@ -367,17 +438,22 @@ def call_hosted_agent_chat(
     native_tools: Optional[list] = None,
     set_last_usage: Optional[Callable[[Optional[dict]], None]] = None,
     think_value: object = None,
+    api: str = "chat",
 ) -> str:
     """Agent chat with an OpenAI-compatible server (omlx, LM Studio, llama.cpp, hosted APIs).
 
     With ``native_tools`` the tools are sent as function definitions and the model's tool
     calls come back structured; without, the model writes its action as JSON text.
+
+    ``api="responses"`` uses ``/responses`` and lets the server keep the conversation, so
+    each call uploads only what was added since the last one (``agentlib.llm.responses_api``).
     """
     from agentlib.llm import openai_compat
 
     base = (base_url or "").rstrip("/")
     url = f"{base}/chat/completions"
     headers = openai_compat.headers(base, api_key)
+    use_responses = str(api or "").strip().lower() == "responses"
     body = {
         "model": model,
         "messages": openai_compat.to_openai_messages(messages),
@@ -403,12 +479,26 @@ def call_hosted_agent_chat(
             )
 
     try:
-        with requests.post(url, json=body, headers=headers, stream=True, timeout=600) as r:
-            raise_for_status_with_reason(r)
-            msg, usage, _ = merge_fn(
-                llm_streaming.iter_openai_sse_data_objects(r),
-                stream_chunks=stream_debug,
+        if use_responses:
+            msg, usage = _hosted_responses_round(
+                messages,
+                base=base,
+                model=model,
+                headers=headers,
+                native_tools=native_tools,
+                request_options=request_options,
+                think_value=think_value,
+                merge_fn=merge_fn,
+                stream_debug=stream_debug,
+                verbose=verbose,
             )
+        else:
+            with requests.post(url, json=body, headers=headers, stream=True, timeout=600) as r:
+                raise_for_status_with_reason(r)
+                msg, usage, _ = merge_fn(
+                    llm_streaming.iter_openai_sse_data_objects(r),
+                    stream_chunks=stream_debug,
+                )
         if set_last_usage is not None and usage:
             set_last_usage(usage)
         msg, cut_off = openai_compat.normalise_reply(msg if isinstance(msg, dict) else {})
@@ -452,9 +542,11 @@ def call_ollama_chat(
     for_agent_turn: bool = True,
     include_second_opinion: bool = False,
     num_ctx: Optional[int] = None,
+    hosted_api: str = "chat",
 ) -> str:
     """
-    Agent chat: local Ollama JSON /api/chat, or hosted OpenAI-compatible chat.completions.
+    Agent chat: local Ollama JSON /api/chat, or a hosted OpenAI-compatible server over
+    chat.completions or (``hosted_api="responses"``) the Responses API.
     """
     prof = primary_profile
     if prof is not None and getattr(prof, "backend", "") == "hosted":
@@ -478,6 +570,7 @@ def call_ollama_chat(
             verbose_emit_final_agent_readable=verbose_emit_final_agent_readable,
             request_options=dict(getattr(prof, "request_options", None) or {}),
             merge_hosted_stream_chunks=merge_hosted_stream_chunks,
+            api=hosted_api,
         )
 
     base = (ollama_base_url or "").rstrip("/")
