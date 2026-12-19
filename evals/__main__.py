@@ -2,6 +2,8 @@
 
     uv run python -m evals                          # every case, model from ~/.agent.json
     uv run python -m evals --model gemma4:12b-mlx   # another model (repeatable)
+    uv run python -m evals --model hosted:          # the hosted model in ~/.agent.json
+    uv run python -m evals --model hosted:NAME      # another model on that server
     uv run python -m evals --case 'web_*' -n 3      # some cases, three runs each
     uv run python -m evals --mode both              # native and JSON tool calls
     uv run python -m evals --baseline evals/results/<file>.json   # show what got worse
@@ -108,7 +110,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m evals", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter
     )
-    ap.add_argument("--model", action="append", help="Ollama model tag (repeatable). Default: the one in ~/.agent.json")
+    ap.add_argument("--model", action="append", help="Ollama model tag, or hosted:NAME for a model on the hosted server in ~/.agent.json (repeatable). Default: the Ollama model in ~/.agent.json")
     ap.add_argument("--mode", default="native", choices=("native", "json", "both"), help="tool-call transport")
     ap.add_argument("--case", action="append", help="case id or glob (repeatable), e.g. 'web_*'")
     ap.add_argument("--tag", action="append", help="only cases with this tag (basic, files, code, web, shell, browser)")

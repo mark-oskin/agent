@@ -57,6 +57,25 @@ def install_fake_web(web) -> None:
     requests.get = fake_get
 
 
+def prefs_for(model: str, mode: str) -> dict:
+    """The prefs a run uses: an Ollama model tag, or ``hosted:NAME`` for a model on the
+    hosted server set up in ``~/.agent.json`` (its address and thinking setting are kept)."""
+    if not model.startswith("hosted:"):
+        return {"ollama": {"model": model}, "agent": {"tool_call_mode": mode}}
+    with open(os.path.expanduser("~/.agent.json"), "r", encoding="utf-8") as f:
+        user = json.load(f)
+    llm = dict(user.get("primary_llm") or {})
+    if llm.get("backend") != "hosted":
+        raise SystemExit("hosted: needs a hosted primary_llm in ~/.agent.json")
+    llm["model"] = model[len("hosted:") :] or llm.get("model")
+    agent = {k: v for k, v in (user.get("agent") or {}).items() if k in ("thinking", "hosted_api", "hosted_context_tokens")}
+    agent["tool_call_mode"] = mode
+    out = {"primary_llm": llm, "agent": agent}
+    if "version" in user:
+        out["version"] = user["version"]
+    return out
+
+
 def run_case(case, *, model: str, mode: str, workdir: str) -> dict:
     from evals.framework import Run, evaluate
 
@@ -70,7 +89,7 @@ def run_case(case, *, model: str, mode: str, workdir: str) -> dict:
     prefs_dir = tempfile.mkdtemp(prefix="eval-prefs-")
     prefs_path = os.path.join(prefs_dir, "agent.json")
     with open(prefs_path, "w", encoding="utf-8") as f:
-        json.dump({"ollama": {"model": model}, "agent": {"tool_call_mode": mode}}, f)
+        json.dump(prefs_for(model, mode), f)
 
     from agentlib import build_embedded_session, prefs
 

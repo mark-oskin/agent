@@ -364,4 +364,8 @@ CASES: List[Case] = [
     ),
 ]
 
+from evals.hard_cases import HARD_CASES  # noqa: E402
+
+CASES += HARD_CASES
+
 BY_ID = {c.id: c for c in CASES}

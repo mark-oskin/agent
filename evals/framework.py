@@ -164,6 +164,34 @@ def command_succeeds(*argv: str, timeout: int = 60) -> Check:
     return check
 
 
+def hidden_tests(source: str, *, name: str = "test_hidden_check.py", timeout: int = 60) -> Check:
+    """Tests the model never saw pass: ``source`` is written into the work directory and run."""
+
+    def check(run: Run) -> Optional[str]:
+        path = os.path.join(run.workdir, name)
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(source)
+        try:
+            r = subprocess.run(
+                [sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider", "-x", name],
+                cwd=run.workdir, capture_output=True, text=True, timeout=timeout,
+            )
+        except Exception as e:  # noqa: BLE001
+            return f"hidden tests could not run: {e}"
+        finally:
+            try:
+                os.remove(path)
+            except OSError:
+                pass
+        if r.returncode == 0:
+            return None
+        failed = re.findall(r"^(?:FAILED|ERROR) \S*?(?:::(\w+))?(?: |$)", r.stdout or "", re.MULTILINE)
+        what = ", ".join(sorted({f or "import" for f in failed})) or _clip((r.stdout or "") + (r.stderr or ""), 200)
+        return f"hidden tests failed: {what}"
+
+    return check
+
+
 # --- Checks applied to every case --------------------------------------------------------
 
 _TEMPLATE_TOKEN = re.compile(r"<\|[a-z_]+\|>|<end_of_turn>|<start_of_turn>")
