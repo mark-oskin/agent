@@ -171,6 +171,10 @@ def test_the_command_develops_the_idea_ranked_first(monkeypatch):
     shown = "".join(e.get("text") or "" for e in events if e.get("type") == "thinking")
     assert "wild thought" in shown and "1. Kelp. A boat of seaweed." in shown
     assert any(e.get("type") == "thinking_done" for e in events)
+    # The ideas that were kept can be listed afterwards, without another model call.
+    listed = sess.execute_line("/creative ideas")["output"]
+    assert "'name a boat'" in listed and "1. Kelp. A boat of seaweed." in listed and "2. Brine. Salt." in listed
+    assert len(calls) == 6
     # The extension's settings give the defaults: two rounds of three passes, no heat.
     del calls[:]
     sess.execute_line("/creative name a boat", emit=events.append)
@@ -188,6 +192,27 @@ def test_the_command_develops_the_idea_ranked_first(monkeypatch):
     from agentlib.repl.command_registry import format_repl_help
 
     assert "/creative [N]" in format_repl_help(sess)
+
+
+def test_ideas_not_developed_are_added_to_the_conversation_after_the_answer():
+    log = [["Raft. Logs.", "Kelp. Seaweed."], ["Kelp. Seaweed.", "Brine. Salt."]]
+    every = creative.considered(log)
+    assert every == ["Kelp. Seaweed.", "Brine. Salt.", "Raft. Logs."]  # developed first, then the rest
+    msgs = [
+        {"role": "user", "content": "earlier"},
+        {"role": "user", "content": "REQUEST"},
+        {"role": "assistant", "content": "Kelp it is."},
+    ]
+    assert creative.remember_in_conversation(msgs, "REQUEST", every)
+    stored = msgs[1]["content"]
+    assert stored.startswith("REQUEST\n\n(For later questions only")
+    assert stored.endswith("1. Brine. Salt.\n2. Raft. Logs.") and "Kelp" not in stored
+    assert msgs[0]["content"] == "earlier" and msgs[2]["content"] == "Kelp it is."
+    # Nothing to add when only one idea was kept, or when the request is not in the history.
+    assert not creative.remember_in_conversation(msgs, "REQUEST", ["only one"])
+    assert not creative.remember_in_conversation(msgs, "something else", every)
+    long = creative.remember_in_conversation([{"role": "user", "content": "R"}], "R", ["a", "x" * 5000])
+    assert long
 
 
 def test_the_comparison_reads_ratings_and_measures_variety():

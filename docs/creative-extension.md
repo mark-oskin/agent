@@ -21,6 +21,16 @@ An experiment. `/creative` trades time for a less conventional answer: it has th
 
 The passes and each round's kept ideas are shown as reasoning (the thinking panel in `agent_tui`).
 
+## Asking about the other ideas
+
+Only the idea ranked first is developed, and only that idea is in the request the model answers. Once the answer is given, the other ideas the rounds kept are added to that request in the conversation, marked as not developed, so a follow-up such as "which other ideas did you consider?" has something to work from.
+
+```text
+/creative ideas
+```
+
+lists every idea the last `/creative` request kept, the developed one first, without asking the model.
+
 ## Options and settings
 
 ```text

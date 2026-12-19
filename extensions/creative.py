@@ -287,13 +287,15 @@ def evolve(
     progress: Callable[[str], None] = lambda _t: None,
     show: Callable[[str], None] = lambda _t: None,
     rng: Optional[random.Random] = None,
+    log: Optional[List[List[str]]] = None,
 ) -> Tuple[List[str], str]:
     """Run the rounds. Returns the ideas kept at the end, most original first, and the
     request's goal and limits as the last sorting pass put them (``""`` if it did not).
 
     A round is ``spec.passes`` hot passes and one sorting pass. A failed hot pass is left
     out; a round in which none worked, or whose sorting failed, ends the run with what the
-    rounds before it kept (nothing, if it was the first).
+    rounds before it kept (nothing, if it was the first). ``log``, when given, receives
+    each round's kept ideas in turn.
     """
     rng = rng or random.Random()
     kept: List[str] = []
@@ -331,6 +333,8 @@ def evolve(
         if not ideas:
             break
         kept, goal = ideas, parse_goal(ranking) or goal
+        if log is not None:
+            log.append(list(kept))
         show(f"══ kept after {where.rstrip(', ') or 'sorting'}:\n" + "\n".join(f"{i}. {t}" for i, t in enumerate(kept, 1)) + "\n\n")
     return kept, goal
 
@@ -341,6 +345,46 @@ def develop_request(spec: CreativeSpec, ideas: List[str], goal: str = "") -> str
     note = DEVELOP_NOTE.format(rounds=rounds, goal=f" As the sorting put it: {goal}" if goal else "")
     return f"{spec.prompt}\n\n{note}\n\n{ideas[0]}"
 
+
+IDEA_NOTE_CHARS = 700
+OTHERS_NOTE = (
+    "(For later questions only: the brainstorming also kept the ideas below. They were not "
+    "developed and are not part of this request.)"
+)
+
+
+def considered(log: List[List[str]]) -> List[str]:
+    """Every idea a round kept, without repeats: the last round's first (the developed idea
+    leads), then earlier rounds' ideas that did not survive."""
+    out: List[str] = []
+    seen = set()
+    for kept in reversed(log):
+        for idea in kept:
+            key = " ".join(idea.split()).lower()
+            if key and key not in seen:
+                seen.add(key)
+                out.append(idea)
+    return out
+
+
+def ideas_text(ideas: List[str], limit: Optional[int] = None) -> str:
+    return "\n".join(f"{i}. {_clip(t, limit) if limit else t}" for i, t in enumerate(ideas, 1))
+
+
+def remember_in_conversation(messages: list, request: str, ideas: List[str]) -> bool:
+    """Add the ideas that were not developed to the stored request, so a later question about
+    them can be answered. Done after the answer, so they cannot water the answer down."""
+    others = ideas[1:]
+    if not others:
+        return False
+    for m in reversed(messages or []):
+        if isinstance(m, dict) and m.get("role") == "user" and m.get("content") == request:
+            m["content"] = f"{request}\n\n{OTHERS_NOTE}\n{ideas_text(others, IDEA_NOTE_CHARS)}"
+            return True
+    return False
+
+
+_LAST_RUN = "_creative_last_ideas"
 
 # --- the command ------------------------------------------------------------------------------
 
@@ -359,6 +403,13 @@ def _config(session) -> dict:
 
 
 def _cmd_creative(session, rest: str) -> SessionLineResult:
+    if rest.strip().lower() == "ideas":
+        last = getattr(session, _LAST_RUN, None)
+        if not last:
+            return SessionLineResult(output="/creative ideas: no /creative request has been run in this session.")
+        return SessionLineResult(
+            output=f"Ideas kept while brainstorming {last['prompt']!r} (the first was developed):\n\n" + ideas_text(last["ideas"])
+        )
     cfg = _config(session)
     spec, problem = parse_command(
         rest, passes=cfg["passes"], temperature=cfg["temperature"], min_p=cfg["min_p"], rounds=cfg["rounds"], keep=cfg["keep"]
@@ -378,18 +429,27 @@ def _cmd_creative(session, rest: str) -> SessionLineResult:
     def show(text: str) -> None:
         sink_emit({"type": "thinking", "text": text, "end": "", "partial": True})
 
+    log: List[List[str]] = []
     ideas, goal = evolve(
         spec,
         lambda msgs: chat_once(prof, msgs, temperature=spec.temperature, min_p=spec.min_p, hot=True, **where),
         lambda msgs: chat_once(prof, msgs, temperature=0.3, hot=False, **where),
         progress=progress,
         show=show,
+        log=log,
     )
     sink_emit({"type": "thinking_done"})
     if not ideas:
         return SessionLineResult(output="/creative: the brainstorming produced no idea to work from; nothing was asked.")
     progress("Developing the idea ranked most original…")
-    res = session.execute_line(develop_request(spec, ideas, goal))
+    request = develop_request(spec, ideas, goal)
+    res = session.execute_line(request)
+    every = considered(log) or list(ideas)
+    try:
+        setattr(session, _LAST_RUN, {"prompt": spec.prompt, "ideas": every})
+        remember_in_conversation(getattr(session, "messages", None), request, every)
+    except Exception:  # noqa: BLE001 - the answer is already given; remembering is a courtesy
+        pass
     answer = str(res.get("answer") or "") if isinstance(res, dict) else ""
     # A host that showed the answer as it was written has it already; otherwise hand it back.
     shown = isinstance(res, dict) and bool(res.get("answer_streamed"))
@@ -405,6 +465,7 @@ def register_repl(_session, registry: ReplExtensionRegistry):
         "/creative [N] [r=ROUNDS] [k=KEEP] [t=TEMP] [p=MIN_P] <prompt> — "
         "brainstorm in rounds, keep the most original idea that answers the request, then develop it."
     )
+    registry.register_help("/creative ideas — list the ideas the last /creative request kept.")
     registry.register_command("creative", _cmd_creative)
     registry.register_settings(EXTENSION_SETTINGS_ID, _DEFAULTS, help=_SETTINGS_HELP)
     return None
