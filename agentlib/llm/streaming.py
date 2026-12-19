@@ -7,7 +7,7 @@ import json
 import re
 from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Callable, Iterator, Optional, Tuple
+from typing import Callable, Dict, Iterator, List, Optional, Tuple
 
 from agentlib.agent_json import _extract_json_string_field
 from agentlib.llm.gen_rate import GenRateTracker
@@ -461,6 +461,47 @@ def runaway_generation_reason(text: str) -> Optional[str]:
     return None
 
 
+_CIRCLING_MIN_CHARS = 8000
+_CIRCLING_WINDOW = 40
+_CIRCLING_SHARE = 0.8
+_CIRCLING_UNIT_MIN = 25
+_CIRCLING_SPLIT_RE = re.compile(r"(?<=[.!?:])\s+|\n+")
+
+CIRCLING = "its reasoning was going in circles"
+
+
+def circling_reason(thinking: str) -> Optional[str]:
+    """Why ``thinking`` looks like reasoning that will never reach a decision, or None.
+
+    A model can restate the same few points in a long cycle ("let me just write the code.
+    Actually, ...") for minutes. That is not the exact repetition
+    :func:`runaway_generation_reason` finds, so this looks at sentences: when most of the
+    recent ones have each been written at least twice before, the reasoning is going round.
+    Writing something a second time (a redraft) does not count.
+    """
+    t = thinking or ""
+    if len(t) < _CIRCLING_MIN_CHARS:
+        return None
+    seen: Dict[str, int] = {}
+    again: List[bool] = []
+    for raw in _CIRCLING_SPLIT_RE.split(t):
+        unit = " ".join(raw.split()).lower()
+        if len(unit) < _CIRCLING_UNIT_MIN:
+            continue
+        n = seen.get(unit, 0)
+        again.append(n >= 2)
+        seen[unit] = n + 1
+    recent = again[-_CIRCLING_WINDOW:]
+    if len(recent) == _CIRCLING_WINDOW and sum(recent) >= _CIRCLING_SHARE * _CIRCLING_WINDOW:
+        return CIRCLING
+    return None
+
+
+def stop_reason_for_stream(content: str, thinking: str) -> Optional[str]:
+    """Why a stream should be cut off now, or None: runaway output or circling reasoning."""
+    return runaway_generation_reason(content) or runaway_generation_reason(thinking) or circling_reason(thinking)
+
+
 def merge_stream_message_chunks(
     lines_iter,
     *,
@@ -542,8 +583,9 @@ def merge_stream_message_chunks(
             break
         chunks_seen += 1
         if chunks_seen % _RUNAWAY_CHECK_EVERY == 0:
-            why = runaway_generation_reason(acc["content"]) or runaway_generation_reason(acc["thinking"])
+            why = stop_reason_for_stream(acc["content"], acc["thinking"])
             if why:
+                acc["stopped"] = why
                 # Leaving the loop closes the HTTP response, which stops the generation. Without
                 # this the model keeps going until its context is full, which takes minutes and
                 # holds up every other request to the Ollama server.
@@ -583,6 +625,7 @@ def merge_hosted_stream_chunks(
     tool_calls = None
     usage = None
     finished = False
+    chunks_seen = 0
     show_thinking = show_thinking_enabled()
     vis = _VisibleStreamState(cpt_estimator=chars_per_token_estimator)
     for data in sse_iter:
@@ -590,6 +633,15 @@ def merge_hosted_stream_chunks(
             continue
         if data.get("_sse_done"):
             break
+        chunks_seen += 1
+        if not finished and chunks_seen % _RUNAWAY_CHECK_EVERY == 0:
+            why = stop_reason_for_stream(acc["content"], acc["thinking"])
+            if why:
+                # Returning lets the caller close the HTTP response, which stops the generation.
+                sink_emit({"type": "warning", "text": f"Stopped the model: {why}."})
+                acc["content"] = acc["content"].rstrip()
+                acc["stopped"] = why
+                break
         if isinstance(data.get("usage"), dict):
             usage = data["usage"]  # its own last chunk, or riding on the final one
         choices = data.get("choices") or []

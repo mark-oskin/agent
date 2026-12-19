@@ -421,6 +421,13 @@ def _hosted_responses_round(
     return msg, usage
 
 
+_CIRCLING_NUDGE = (
+    "(Note from the system: your reasoning on the last attempt went round in circles and was stopped "
+    "before you did anything. Do not weigh the same points again. Take the most direct reading, "
+    "act on it now, and correct it afterwards if a check shows it is wrong.)"
+)
+
+
 def call_hosted_agent_chat(
     messages: list,
     *,
@@ -478,27 +485,49 @@ def call_hosted_agent_chat(
                 show_thinking_enabled=lambda: False,
             )
 
-    try:
+    def one_round(think: object, nudge: str = "") -> Tuple[dict, Optional[dict]]:
+        # ``nudge`` is one extra user message for this call only; it is not kept in the conversation.
         if use_responses:
-            msg, usage = _hosted_responses_round(
-                messages,
+            return _hosted_responses_round(
+                messages + [{"role": "user", "content": nudge}] if nudge else messages,
                 base=base,
                 model=model,
                 headers=headers,
                 native_tools=native_tools,
                 request_options=request_options,
-                think_value=think_value,
+                think_value=think,
                 merge_fn=merge_fn,
                 stream_debug=stream_debug,
                 verbose=verbose,
             )
-        else:
-            with requests.post(url, json=body, headers=headers, stream=True, timeout=600) as r:
-                raise_for_status_with_reason(r)
-                msg, usage, _ = merge_fn(
-                    llm_streaming.iter_openai_sse_data_objects(r),
-                    stream_chunks=stream_debug,
-                )
+        round_body = dict(body)
+        if nudge:
+            round_body["messages"] = body["messages"] + [{"role": "user", "content": nudge}]
+        if think is False and think_value is not False:
+            round_body.pop("reasoning_effort", None)
+            if openai_compat.is_private_server(base):
+                round_body["chat_template_kwargs"] = {
+                    **(round_body.get("chat_template_kwargs") or {}),
+                    "enable_thinking": bool(think),
+                }
+        with requests.post(url, json=round_body, headers=headers, stream=True, timeout=600) as r:
+            raise_for_status_with_reason(r)
+            m, u, _ = merge_fn(llm_streaming.iter_openai_sse_data_objects(r), stream_chunks=stream_debug)
+        return (m if isinstance(m, dict) else {}), u
+
+    try:
+        msg, usage = one_round(think_value)
+        stopped = msg.pop("stopped", None)
+        # Reasoning that goes round never ends by itself, but the same call asked again
+        # usually takes another path. If it circles again, one last try goes without reasoning.
+        for think, note in ((think_value, "Asking again."), (False, "Asking once more, with reasoning off.")):
+            if stopped != llm_streaming.CIRCLING or msg.get("tool_calls"):
+                break
+            sink_emit({"type": "warning", "text": note})
+            msg, usage = one_round(think, _CIRCLING_NUDGE)
+            stopped = msg.pop("stopped", None)
+        if stopped and not (msg.get("content") or "").strip() and not msg.get("tool_calls"):
+            return json.dumps({"action": "error", "error": f"The model was stopped: {stopped}."})
         if set_last_usage is not None and usage:
             set_last_usage(usage)
         msg, cut_off = openai_compat.normalise_reply(msg if isinstance(msg, dict) else {})
@@ -605,18 +634,32 @@ def call_ollama_chat(
     )
     stream_llm = verbose >= 2
 
+    stopped: dict = {"why": None}  # why the last streamed reply was cut off, if it was
+
     def run_chat(payload_body: dict, *, streaming: bool) -> Tuple[str, Optional[dict], bool, dict]:
         body = {**payload_body, "stream": streaming}
         last_msg: dict = {}
+        stopped["why"] = None
         for attempt in range(2):
             try:
                 if streaming:
-                    with requests.post(url, json=body, stream=True, timeout=600) as r:
-                        raise_for_status_with_reason(r)
-                        msg, usage, streamed = merge_stream_message_chunks(
-                            llm_streaming.iter_ollama_ndjson_lines_from_response(r),
-                            stream_chunks=stream_llm,
-                        )
+                    # Reasoning that circles is stopped by the merge. Ask again with a note
+                    # that it circled, then once more without reasoning (as for hosted servers).
+                    nudged = {**body, "messages": list(body.get("messages") or []) + [{"role": "user", "content": _CIRCLING_NUDGE}]}
+                    retries = [("Asking again.", nudged), ("Asking once more, with reasoning off.", {**nudged, "think": False})]
+                    send = body
+                    while True:
+                        with requests.post(url, json=send, stream=True, timeout=600) as r:
+                            raise_for_status_with_reason(r)
+                            msg, usage, streamed = merge_stream_message_chunks(
+                                llm_streaming.iter_ollama_ndjson_lines_from_response(r),
+                                stream_chunks=stream_llm,
+                            )
+                        stopped["why"] = msg.pop("stopped", None) if isinstance(msg, dict) else None
+                        if stopped["why"] != llm_streaming.CIRCLING or msg.get("tool_calls") or not retries:
+                            break
+                        note, send = retries.pop(0)
+                        sink_emit({"type": "warning", "text": note})
                     last_msg = msg if isinstance(msg, dict) else {}
                     _stash_ollama_raw_message(last_msg)
                     if ollama_debug:
@@ -653,6 +696,10 @@ def call_ollama_chat(
     def _run_chat_with_optional_stream(payload_body: dict) -> Tuple[str, Optional[dict], bool, dict]:
         text, usage, streamed, msg = run_chat(payload_body, streaming=True)
         text = text.strip()
+        if not text and stopped["why"] == llm_streaming.CIRCLING:
+            # Three attempts circled. Asking again unstreamed, where nothing could stop it,
+            # would only hang.
+            raise RuntimeError(f"The model was stopped: {stopped['why']}.")
         if not text:
             text2, usage2, streamed2, msg2 = run_chat(payload_body, streaming=False)
             text = text2.strip()

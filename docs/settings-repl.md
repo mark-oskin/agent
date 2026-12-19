@@ -70,6 +70,9 @@ The model can run these commands itself through the **`session_command`** tool: 
 | **`search_web_backend`** | `ddg`, `searxng`, `brave` | The web search engine. |
 | **`options.NAME`** | number, `true`/`false`, text | One generation option, for example `/set options.temperature 0.2`. `/reset options` clears them all. |
 
+**When reasoning goes in circles.** A model can get stuck restating the same few points in its reasoning and never reach an answer; a 35B model was seen doing this for four minutes on a one-page task. The agent watches for it with every model, on hosted servers and on Ollama: when most of the recent sentences of the reasoning have each been written at least twice before, it stops the generation and shows `Stopped the model: its reasoning was going in circles.` It then asks the same step again with reasoning still on, adding a note for that one call that the last attempt went in circles and that it should act on the most direct reading. If that attempt circles too, the step is asked one last time with reasoning off; after that the step fails with an error. The note is not kept in the conversation, and later steps reason as usual.
+
+
 Some values in the prefs file are owned by another command, so `/set` points you there instead of offering a second way to change them: MCP servers and the MCP switch belong to **`/mcp`**.
 
 ---
