@@ -5,7 +5,7 @@ description: An experimental extension that brainstorms a request in rounds, kee
 
 # Creative extension (`/creative`)
 
-An experiment. `/creative` trades time for a less conventional answer: it has the model brainstorm several ways to answer a request, sorts them by originality, repeats from the best ones, and then answers by developing the idea ranked first.
+An experiment. `/creative` trades time for a less conventional answer: it has the model brainstorm several ways to answer a request, sorts them (by originality, unless `favor=` says otherwise), repeats from the best ones, and then answers by developing the idea ranked first.
 
 ```text
 /load extensions/creative.py
@@ -34,7 +34,7 @@ lists every idea the last `/creative` request kept, the developed one first, wit
 ## Options and settings
 
 ```text
-/creative [N] [r=ROUNDS] [k=KEEP] [t=TEMP] [p=MIN_P] <prompt>
+/creative [N] [r=ROUNDS] [k=KEEP] [t=TEMP] [p=MIN_P] [domain=D] [favor=F] <prompt>
 ```
 
 | Option | Setting | Default | Meaning |
@@ -44,8 +44,39 @@ lists every idea the last `/creative` request kept, the developed one first, wit
 | `k=` | `creative.keep` | 3 | Ideas kept by each sort. |
 | `t=` | `creative.temperature` | 0 | Temperature of the brainstorming passes. 0 leaves sampling as the server has it. |
 | `p=` | `creative.min_p` | 0.05 | `min_p` of a hot pass. |
+| `domain=` | `creative.domain` | `general` | Which angles the brainstorming passes start from. |
+| `favor=` | `creative.favor` | `novelty` | What the sorting ranks ideas by. |
 
 With the defaults one request makes eight model calls before the answer, and took about two minutes where a plain answer took two seconds.
+
+## Domain and favor
+
+The angles and the ranking are two separate choices.
+
+`domain=` picks the set of angles the passes draw from. `general` works for anything. The others hold the moves that tend to produce unusual work in one field:
+
+| Domain | For | An angle from it |
+|---|---|---|
+| `general` | anything | "Assume the usual solution is forbidden. What is left?" |
+| `writing` | stories, poems, speeches, names | "Choose a form that seems wrong for the subject, such as a recipe, a manual or a letter, and make it fit." |
+| `art` | visual work, music, design | "Limit the means severely: one colour, one shape, one instrument or one material." |
+| `engineering` | software, hardware, systems | "Move the work to a different time: do it ahead, do it only when asked, or never do it." |
+| `science` | research questions, experiments | "Design the cheapest test that could prove the idea wrong." |
+| `business` | products, pricing, strategy | "Take away the feature every rival competes on." |
+
+`favor=` picks what the sorting keeps, what a later round is pushed towards, and what the answer is told to hold on to. The brainstorming itself is the same whatever is favoured.
+
+| Favor | The sorting keeps |
+|---|---|
+| `novelty` | the most original ideas: those few people would think of. An idea is not preferred for being safe. |
+| `practical` | the ideas most likely to work: by ordinary means, at a reasonable cost, with the least to go wrong. |
+| `simple` | the ideas with the fewest parts and special cases. |
+| `balanced` | the most original of the ideas that could be carried out by ordinary means. |
+
+```text
+/creative domain=engineering favor=practical Design a cache for a slow address lookup service.
+/set creative.domain writing
+```
 
 ## About temperature
 

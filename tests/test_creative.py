@@ -221,3 +221,34 @@ def test_the_comparison_reads_ratings_and_measures_variety():
     text = "### game-A\n\nsome answer\nworks (1-5): not this line\n\noriginality (1-5): 4\nworks (1-5): 2.5\n\n### game-B\n\nx\n\noriginality (1-5):\nworks (1-5): 5\n"
     assert read_ratings(text) == {"game-A": {"originality": 4.0, "works": 2.5}, "game-B": {"works": 5.0}}
     assert variety(["a b c", "a b c"]) == 0 and variety(["a b", "c d"]) == 1 and variety(["one"]) != variety(["one"])
+
+
+def test_domain_chooses_the_angles_and_favor_what_the_sorting_ranks_by():
+    spec, _ = _parse("domain=engineering favor=practical 2 r=2 a cache for slow lookups")
+    assert (spec.domain, spec.favor, spec.passes, spec.prompt) == ("engineering", "practical", 2, "a cache for slow lookups")
+    assert (_parse("x")[0].domain, _parse("x")[0].favor) == ("general", "novelty")
+    assert "domain" in _parse("domain=cooking x")[1] and "favor" in _parse("favor=luck x")[1]
+    assert "engineering" in _parse("domain= x")[1]
+
+    asked = {"hot": [], "cool": []}
+
+    def hot(msgs):
+        asked["hot"].append(msgs[-1]["content"])
+        return "", "an idea"
+
+    def cool(msgs):
+        asked["cool"].append(msgs[0]["content"])
+        return "", "GOAL: a cache.\nIDEA 1: one. It works.\nIDEA 2: two. It works."
+
+    kept, _goal = creative.evolve(spec, hot, cool)
+    angles = [a.split("Angle for this pass: ")[1] for a in asked["hot"]]
+    assert all(a in creative.ANGLES["engineering"] for a in angles) and len(set(angles[:2])) == 2
+    assert "most likely to work well in practice" in asked["cool"][0] and "most original" not in asked["cool"][0]
+    assert "most workable first" in asked["hot"][-1]  # the second round is pushed the same way
+    note = creative.develop_request(spec, kept)
+    assert "ranked the most workable" in note and "more conventional" not in note
+    # Every domain has enough angles for a round, and every favor fills each prompt.
+    assert all(len(v) >= 8 for v in creative.ANGLES.values())
+    for favor in creative.FAVORS:
+        assert "{" not in creative.sort_messages("q", [], [], 3, favor)[0]["content"]
+        assert "{" not in creative.pass_messages("q", "a", ["i"], 0, favor)[1]["content"]
