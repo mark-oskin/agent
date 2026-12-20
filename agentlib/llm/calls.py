@@ -50,6 +50,13 @@ DEFAULT_TOOL_CALL_MODE = "native"
 
 # Per-turn scratch state: a ContextVar so concurrent turns on different threads
 # (agent_tui lanes, embedders) cannot pick up each other's raw message.
+def _without_reasoning(messages: list) -> list:
+    """For a call that is not a step of the conversation: no message carries its reasoning."""
+    from agentlib.llm import openai_compat
+
+    return openai_compat.without_old_reasoning(messages, False)
+
+
 _LAST_OLLAMA_RAW_MESSAGE: ContextVar[Optional[dict]] = ContextVar("_last_ollama_raw_message", default=None)
 
 
@@ -190,7 +197,7 @@ def call_ollama_plaintext(
     url = f"{base}/api/chat"
     payload = {
         "model": model,
-        "messages": messages,
+        "messages": _without_reasoning(messages),
         "stream": True,
         "think": think_value,
     }
@@ -311,7 +318,7 @@ def call_llm_json_content(
     url = f"{base}/api/chat"
     payload = {
         "model": ollama_model,
-        "messages": messages,
+        "messages": _without_reasoning(messages),
         "stream": True,
         "format": "json",
         "think": False,
@@ -446,6 +453,7 @@ def call_hosted_agent_chat(
     set_last_usage: Optional[Callable[[Optional[dict]], None]] = None,
     think_value: object = None,
     api: str = "chat",
+    return_reasoning: bool = False,
 ) -> str:
     """Agent chat with an OpenAI-compatible server (omlx, LM Studio, llama.cpp, hosted APIs).
 
@@ -463,7 +471,7 @@ def call_hosted_agent_chat(
     use_responses = str(api or "").strip().lower() == "responses"
     body = {
         "model": model,
-        "messages": openai_compat.to_openai_messages(messages),
+        "messages": openai_compat.to_openai_messages(messages, return_reasoning),
         "stream": True,
         "stream_options": {"include_usage": True},
     }
@@ -572,6 +580,7 @@ def call_ollama_chat(
     include_second_opinion: bool = False,
     num_ctx: Optional[int] = None,
     hosted_api: str = "chat",
+    return_reasoning: bool = False,
 ) -> str:
     """
     Agent chat: local Ollama JSON /api/chat, or a hosted OpenAI-compatible server over
@@ -600,6 +609,7 @@ def call_ollama_chat(
             request_options=dict(getattr(prof, "request_options", None) or {}),
             merge_hosted_stream_chunks=merge_hosted_stream_chunks,
             api=hosted_api,
+            return_reasoning=return_reasoning,
         )
 
     base = (ollama_base_url or "").rstrip("/")
@@ -614,9 +624,11 @@ def call_ollama_chat(
     use_native = use_native and bool(native_tools)
 
     def _payload(*, native: bool) -> dict:
+        from agentlib.llm import openai_compat
+
         return _build_ollama_agent_chat_payload(
             model=ollama_model,
-            messages=messages,
+            messages=openai_compat.without_old_reasoning(messages, return_reasoning),
             think_value=ollama_think_value,
             request_options=dict(getattr(prof, "request_options", None) or {}),
             native_tools=native_tools,

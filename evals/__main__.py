@@ -115,11 +115,16 @@ def main(argv: Optional[List[str]] = None) -> int:
     ap.add_argument("--case", action="append", help="case id or glob (repeatable), e.g. 'web_*'")
     ap.add_argument("--tag", action="append", help="only cases with this tag (basic, files, code, web, shell, browser)")
     ap.add_argument("-n", "--repeat", type=int, default=1, help="runs per case (default 1)")
+    ap.add_argument("--set", action="append", default=[], metavar="KEY=VALUE", help="an agent setting for every run, e.g. return_reasoning=false (repeatable)")
     ap.add_argument("--baseline", help="an earlier results file to compare against")
     ap.add_argument("--keep", action="store_true", help="keep each run's work directory for inspection")
     ap.add_argument("--list", action="store_true", help="list the cases and exit")
     ap.add_argument("--no-save", action="store_true", help="do not write a results file")
     args = ap.parse_args(argv)
+    if args.set:
+        import json
+
+        os.environ["EVALS_AGENT_SET"] = json.dumps(args.set)  # the worker processes read it
 
     cases = list(CASES)
     if args.case:

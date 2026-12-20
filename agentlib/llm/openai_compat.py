@@ -217,20 +217,47 @@ def omlx_default_model(base_url: str, api_key: str = "", *, timeout: float = 5.0
 # --- message and usage shapes ---------------------------------------------------------------
 
 
-def to_openai_messages(messages: list) -> list:
+def current_request_start(messages: list) -> int:
+    """Where the request being worked on begins: the index after the last user message."""
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], dict) and messages[i].get("role") == "user":
+            return i + 1
+    return 0
+
+
+def without_old_reasoning(messages: list, return_reasoning: bool) -> list:
+    """``messages`` as an Ollama server is sent them: each assistant message keeps its
+    ``thinking`` only when it belongs to the request being worked on, and only when
+    reasoning is returned at all."""
+    start = current_request_start(messages) if return_reasoning else len(messages)
+    out = []
+    for i, m in enumerate(messages):
+        if isinstance(m, dict) and "thinking" in m and (i < start or m.get("role") != "assistant" or not m.get("thinking")):
+            m = {k: v for k, v in m.items() if k != "thinking"}
+        out.append(m)
+    return out
+
+
+def to_openai_messages(messages: list, return_reasoning: bool = False) -> list:
     """The conversation as an OpenAI-style server expects it.
 
     Tool-call arguments become JSON text, every call has an id, and every tool result names
     the id of the call it answers. Fields such servers do not know (``thinking``,
     ``tool_name``) are left out.
+
+    With ``return_reasoning``, an assistant message of the request being worked on (after
+    the last user message) carries the reasoning that led to it, as ``reasoning_content``.
+    Models that reason are trained to see it there: it holds the plan the tool calls follow.
     """
+    reasoning_from = current_request_start(messages) if return_reasoning else len(messages)
     out: list = []
     pending: List[str] = []  # ids of calls not answered yet, oldest first
     serial = 0
-    for m in messages:
+    for index, m in enumerate(messages):
         if not isinstance(m, dict):
             continue
         role = m.get("role")
+        thought = m.get("thinking") if role == "assistant" and index >= reasoning_from else None
         if role == "assistant" and m.get("tool_calls"):
             calls = []
             pending = []
@@ -248,6 +275,8 @@ def to_openai_messages(messages: list) -> list:
             row: Dict[str, Any] = {"role": "assistant", "content": m.get("content") or ""}
             if calls:
                 row["tool_calls"] = calls
+            if thought:
+                row["reasoning_content"] = thought
             out.append(row)
         elif role == "tool":
             cid = str(m.get("tool_call_id") or "").strip()
@@ -265,6 +294,8 @@ def to_openai_messages(messages: list) -> list:
             row = {"role": role, "content": m.get("content") if m.get("content") is not None else ""}
             if m.get("images"):
                 row["images"] = m["images"]
+            if thought:
+                row["reasoning_content"] = thought
             out.append(row)
     return out
 

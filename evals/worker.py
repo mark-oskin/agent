@@ -57,11 +57,22 @@ def install_fake_web(web) -> None:
     requests.get = fake_get
 
 
+def _overrides() -> dict:
+    """Agent settings given with ``--set KEY=VALUE`` (``evals/__main__.py``), for every run."""
+    out = {}
+    for item in json.loads(os.environ.get("EVALS_AGENT_SET") or "[]"):
+        key, _, value = str(item).partition("=")
+        low = value.strip().lower()
+        out[key.strip()] = True if low in ("true", "on") else False if low in ("false", "off") else int(low) if low.isdigit() else value.strip()
+    return out
+
+
 def prefs_for(model: str, mode: str) -> dict:
     """The prefs a run uses: an Ollama model tag, or ``hosted:NAME`` for a model on the
-    hosted server set up in ``~/.agent.json`` (its address and thinking setting are kept)."""
+    hosted server set up in ``~/.agent.json`` (its address and thinking setting are kept).
+    ``--set`` settings are laid over either."""
     if not model.startswith("hosted:"):
-        return {"ollama": {"model": model}, "agent": {"tool_call_mode": mode}}
+        return {"ollama": {"model": model}, "agent": {"tool_call_mode": mode, **_overrides()}}
     with open(os.path.expanduser("~/.agent.json"), "r", encoding="utf-8") as f:
         user = json.load(f)
     llm = dict(user.get("primary_llm") or {})
@@ -70,6 +81,7 @@ def prefs_for(model: str, mode: str) -> dict:
     llm["model"] = model[len("hosted:") :] or llm.get("model")
     agent = {k: v for k, v in (user.get("agent") or {}).items() if k in ("thinking", "hosted_api", "hosted_context_tokens")}
     agent["tool_call_mode"] = mode
+    agent.update(_overrides())
     out = {"primary_llm": llm, "agent": agent}
     if "version" in user:
         out["version"] = user["version"]

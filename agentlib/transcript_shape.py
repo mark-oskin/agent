@@ -28,7 +28,13 @@ def assistant_transcript_message(
 
     When ``use_provider_shape`` and the model returned native ``tool_calls``,
     preserve them instead of storing normalized agent JSON in ``content``.
+
+    The reasoning that came with the reply is kept on the message as ``thinking``. It is
+    sent back only while the request it belongs to is being worked on (see
+    ``openai_compat.to_openai_messages``).
     """
+    thinking = raw_ollama_msg.get("thinking") if use_provider_shape and isinstance(raw_ollama_msg, dict) else None
+    thinking = thinking.strip() if isinstance(thinking, str) else ""
     if use_provider_shape and isinstance(raw_ollama_msg, dict):
         tool_calls = raw_ollama_msg.get("tool_calls")
         if tool_calls:
@@ -38,7 +44,11 @@ def assistant_transcript_message(
                 out["content"] = str(content)
             else:
                 out["content"] = ""
+            if thinking:
+                out["thinking"] = thinking
             return out
+    if thinking:
+        return {"role": "assistant", "content": fallback_content, "thinking": thinking}
     return {"role": "assistant", "content": fallback_content}
 
 

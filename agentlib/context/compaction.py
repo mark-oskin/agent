@@ -25,13 +25,21 @@ def approx_message_tokens(
     est = estimator or get_default_chars_per_token_estimator()
     cpt = max(1.0, min(float(est.chars_per_token), _CAUTIOUS_CHARS_PER_TOKEN))
     total = 8 * max(1, len(messages))
-    for m in messages:
+    # Reasoning is sent back for the request being worked on: after the last user message.
+    reasoning_from = 0
+    for i in range(len(messages) - 1, -1, -1):
+        if isinstance(messages[i], dict) and messages[i].get("role") == "user":
+            reasoning_from = i + 1
+            break
+    for i, m in enumerate(messages):
         if not isinstance(m, dict):
             continue
         chars = 0
         c = m.get("content")
         if isinstance(c, str):
             chars += len(c)
+        if i >= reasoning_from and m.get("role") == "assistant" and isinstance(m.get("thinking"), str):
+            chars += len(m["thinking"])
         calls = m.get("tool_calls")
         if calls:
             try:
@@ -55,6 +63,9 @@ def _shorten_message(m: dict, keep_chars: int) -> dict:
     if isinstance(c, str) and len(c) > keep_chars:
         half = max(100, keep_chars // 2)
         out["content"] = c[:half] + _SHORTENED_NOTE.format(n=len(c) - 2 * half) + c[-half:]
+    t = out.get("thinking")
+    if isinstance(t, str) and len(t) > keep_chars:
+        out["thinking"] = t[-keep_chars:]  # the end of the reasoning is where the plan was settled
     calls = out.get("tool_calls")
     if isinstance(calls, list):
         new_calls = []

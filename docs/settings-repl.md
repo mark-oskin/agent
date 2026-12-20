@@ -62,6 +62,7 @@ The model can run these commands itself through the **`session_command`** tool: 
 | **`verbose`** | `0` to `3` | Diagnostic output level. |
 | **`tool_call_mode`** | `native`, `json` | How tools are called: the Ollama tools API, or JSON in the reply. |
 | **`hosted_api`** | `chat`, `responses` | How an OpenAI-compatible server is called. `chat`: the whole conversation is sent on every model call. `responses`: the server keeps the conversation and only what is new is sent; see [omlx](omlx.md#keeping-the-conversation-on-the-server). |
+| **`return_reasoning`** | `on`, `off` | Send the model its own reasoning from the earlier steps of the request it is working on, so each step after a tool call starts from the plan the model had made and not from nothing. Reasoning from before your last message is never sent. It counts towards the context window while it is sent. Applies to `hosted_api chat` and to Ollama; with `responses` the server keeps the conversation and decides for itself. |
 | **`web_verification`** | `on`, `off` | Check before each answer whether it needs the web, and hold it until a page has been read. Costs 2–3 extra model calls per request. |
 | **`skill`** | a skill name, `off` | The skill sessions start with: see [Skills](skills.md). |
 | **`max_agent_steps`** | number | Most model calls in one request (default 60). At the limit the model is asked for a report of what it did and what is left, and "continue" carries on from there. |

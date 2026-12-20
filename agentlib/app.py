@@ -753,6 +753,7 @@ class AgentApp:
             include_second_opinion=include_second_opinion,
             num_ctx=self.context_window(prof)[1],
             hosted_api=self.settings_get_str(("agent", "hosted_api"), "chat"),
+            return_reasoning=self.settings_get_bool(("agent", "return_reasoning"), True),
         )
 
     def call_ollama_plaintext(self, messages: list, model: str) -> str:
