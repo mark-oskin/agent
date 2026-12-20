@@ -88,6 +88,20 @@ class ReplExtensionRegistry:
         """
         self.session.settings.register_extension_settings(ext_id, defaults, help)
 
+    def register_listener(self, event: str, fn: Callable[..., Any]) -> None:
+        """Have ``fn(session, **info)`` called when ``event`` happens in the session.
+
+        - ``line_start`` (``line``): a line is about to be run.
+        - ``line_done`` (``line``, ``result``): it has been run; ``result`` is what
+          ``execute_line`` returns, or ``None`` if it raised.
+        - ``compacted``: the context was just replaced by a summary. Messages the listener
+          adds to ``session.messages`` now are part of the new context.
+
+        A line run from inside another (an extension calling ``execute_line``) is announced
+        too. A listener that raises is reported as a warning and the session carries on.
+        """
+        self.session._repl_extension_listen(self.script_path, event, fn)
+
     def call_python_line(self, subcommand: str, rest: str = "") -> str:
         """Build a single ``/call_python`` line for this extension's script (quoted)."""
         return _format_call_python_invocation(self.script_path, subcommand, rest)

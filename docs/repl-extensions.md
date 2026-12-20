@@ -33,10 +33,11 @@ Tokens after the **first `--` that follows the file path** are **load options**.
 ## Author contract (sketch)
 
 - **`register_repl(session, registry)`** (required): register handlers with `registry.register_command("name", handler)` for `/name …` lines optional `registry.register_help("…")` lines appended to `/help`, and `registry.register_settings(ID, defaults)` for settings of its own (see [Extension settings](extension-settings.md)). A command name that a built-in command already uses is refused.
+- **`registry.register_listener(event, fn)`** (optional): have `fn(session, **info)` called when something happens in the session. The events are `line_start` (`line`: a line is about to be run), `line_done` (`line`, `result`: it has been run) and `compacted` (the context was just replaced by a summary; messages the listener adds to `session.messages` then are part of the new context). A listener that raises is reported as a warning and the session carries on.
 - **`describe_repl_load_options() -> str`** (optional): human text for `/load … --help` and `/load info …`.
 - **Return value:** `None`, a single `str`, or a `list[str]` of REPL lines to run via `execute_line` after a successful load.
 
-Bundled examples: `extensions/queue_control.py`, `extensions/code.py` (see [Code pipeline extension](code-extension.md)), and the experimental `extensions/creative.py` (see [Creative extension](creative-extension.md)).
+Bundled examples: `extensions/queue_control.py`, `extensions/code.py` (see [Code pipeline extension](code-extension.md)), `extensions/memory.py` (see [Memory extension](memory-extension.md)), and the experimental `extensions/creative.py` (see [Creative extension](creative-extension.md)).
 
 ---
 

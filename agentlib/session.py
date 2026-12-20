@@ -12,7 +12,7 @@ import sys
 import traceback
 from dataclasses import dataclass, field, replace
 from pathlib import Path
-from typing import AbstractSet, Callable, Iterable, Optional
+from typing import AbstractSet, Any, Callable, Iterable, Optional
 
 
 from agentlib.clipboard_io import ClipboardError, clipboard_read_text, clipboard_write_text
@@ -295,6 +295,8 @@ class AgentSession:
         self._repl_extension_commands: dict[str, Callable[..., SessionLineResult]] = {}
         self._repl_extension_completers: dict[str, Callable[..., list[str]]] = {}
         self._repl_extensions_loaded: list[_LoadedReplExtension] = []
+        # (script path, event, function): what loaded extensions asked to be told about.
+        self._repl_extension_listeners: list[tuple[str, str, Callable[..., Any]]] = []
         self._repl_post_load_depth = 0
 
         self.python_fork_agent = python_fork_agent
@@ -552,6 +554,8 @@ class AgentSession:
 
         self.history.append({"role": "note", "content": self.COMPACTED_NOTE, "time": _time.time()})
         self._offer_history_tools()
+        # Before the mark is set: what a listener adds to the new context is not new either.
+        self._repl_extension_fire("compacted")
         self._history_mark = len(self.messages)
         self._context_base_is_now()
 
@@ -1374,13 +1378,18 @@ class AgentSession:
         # One line at a time per session: a scheduled line (another thread) waits for the line
         # being run, and the other way round. Re-entrant: a line may run another on its thread.
         with self._line_lock:
+            result: Optional[dict] = None
             try:
                 with session_scope(self):
-                    return self._execute_line(line, emit=emit)
+                    self._repl_extension_fire("line_start", line=line)
+                    result = self._execute_line(line, emit=emit)
+                    return result
             finally:
                 from agentlib.scheduler import SCHEDULER
 
                 self.history_sync()
+                with session_scope(self):
+                    self._repl_extension_fire("line_done", line=line, result=result)
                 note = getattr(self, "_context_usage_note", None)
                 if isinstance(note, dict) and note.get("messages") is None:
                     # The measurement stands for the conversation as this line left it.
@@ -1929,6 +1938,23 @@ class AgentSession:
                     lines.append("  " + ln)
         return "\n".join(lines) + "\n"
 
+    EXTENSION_EVENTS = ("line_start", "line_done", "compacted")
+
+    def _repl_extension_listen(self, script_path: str, event: str, fn: Callable[..., Any]) -> None:
+        if event not in self.EXTENSION_EVENTS:
+            raise ValueError(f"unknown event {event!r}; the events are {', '.join(self.EXTENSION_EVENTS)}")
+        self._repl_extension_listeners.append((script_path, event, fn))
+
+    def _repl_extension_fire(self, event: str, **info: Any) -> None:
+        """Tell the extensions that asked. One that fails is reported and does not stop the line."""
+        for _path, ev, fn in list(self._repl_extension_listeners):
+            if ev != event:
+                continue
+            try:
+                fn(self, **info)
+            except Exception as e:  # noqa: BLE001 - an extension must not break the session
+                sink_emit({"type": "warning", "text": f"An extension failed on {event}: {type(e).__name__}: {e}"})
+
     def _repl_unwind_extension_commands(self, keys: tuple[str, ...]) -> None:
         for k in keys:
             self._repl_extension_commands.pop(k, None)
@@ -1943,6 +1969,7 @@ class AgentSession:
         self._repl_extensions_loaded.clear()
         self._repl_extension_commands.clear()
         self._repl_extension_completers.clear()
+        self._repl_extension_listeners.clear()
 
     def _repl_drop_loaded_extension_path(self, resolved_path: Path) -> int:
         """Unload extension records that match ``resolved_path`` (same file re-``/load``ed).
@@ -1950,6 +1977,7 @@ class AgentSession:
         Returns how many prior records were removed.
         """
         key = str(resolved_path)
+        self._repl_extension_listeners = [x for x in self._repl_extension_listeners if x[0] != key]
         n_before = len(self._repl_extensions_loaded)
         kept: list[_LoadedReplExtension] = []
         for rec in self._repl_extensions_loaded:
@@ -2139,6 +2167,7 @@ class AgentSession:
             post = register_fn(self, reg)
         except BaseException:
             self._repl_unwind_extension_commands(tuple(dict.fromkeys(reg.command_keys())))
+            self._repl_extension_listeners = [x for x in self._repl_extension_listeners if x[0] != str(path)]
             sys.modules.pop(module_name, None)
             sink_print_compat(traceback.format_exc())
             return SessionLineResult()
