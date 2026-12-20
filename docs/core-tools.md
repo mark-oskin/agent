@@ -18,7 +18,7 @@ description: Built-in tool ids always available to the model; disable per sessio
 | ID | Role |
 |----|------|
 | `search_web` | Web search (DuckDuckGo HTML); optional `max_results` (1–30). With `fetch_top_n` (1–10) the result also includes the text of the top result pages, cut to the parts that match the query. |
-| `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`) and return the page text. Optional `find` says what you are looking for; when omitted, the user's question is used. See [Web page text](#web-page-text). |
+| `fetch_page` | HTTP GET one or more URLs (`url` and/or `urls`) and return the page text. Optional `find` says what you are looking for; when omitted, the user's question is used. Optional `part` reads one long page in order, a part at a time. See [Web page text](#web-page-text). |
 | `run_command` | Run a shell command (`command`, optional `timeout` in seconds: default 60, max 600). The result ends with `Exit code: N`. The shell stays open between commands; see [Shell sessions](shell.md). |
 | `use_git` | Vetted git operations (`op`, paths, message, remote, branch, …). |
 | `write_file` | Write or overwrite a file (`path`, `content`). Parent folders are created; empty content is allowed. |
@@ -53,7 +53,9 @@ For local Ollama models the agent reads the model's context limit from Ollama an
 `fetch_page` and `search_web` with `fetch_top_n` turn each page into plain text with its structure kept: headings, paragraphs, list items and table rows each get their own line, and menus, footers and scripts are dropped.
 
 - **Size.** The result is sized to the model's context window (the same budget as other tool results, `ollama.tool_output_max` at most). Several pages in one call share it.
-- **Long pages.** A page that does not fit is cut to its opening plus the parts that match what is being looked for: `find` for `fetch_page`, the query for `search_web`. Omitted text is marked `[...]`, and the result ends with a note saying how much of the page is shown and how to see other parts.
+- **Long pages.** A page that does not fit is cut to its opening plus the parts that match what is being looked for: `find` for `fetch_page`, the query for `search_web`. Omitted text is marked `[...]`, and the result ends with a note saying how much of the page is shown and how to see other parts. Room left in the result is filled with the text that follows the matching parts.
+- **Reading a page in order.** The note on a cut page says how many parts the page has. `fetch_page` with the same `url` and `part` set to 1, 2, 3 and so on returns them one after another, each as large as a result may be. A page is kept for two minutes after it is fetched, and no longer than the request that fetched it, so reading it in parts or with another `find` does not download it again.
+- **Sized for the model.** How much of a page one result may hold follows the context window of the model the session is using.
 - **Pages with no text.** Some pages draw their content with JavaScript, which these tools do not run. The result then says the page has almost no readable text and that another source is needed.
 - Every web result ends with a reminder to state only what the pages say.
 

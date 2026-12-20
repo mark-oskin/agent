@@ -1381,6 +1381,7 @@ class AgentSession:
             result: Optional[dict] = None
             try:
                 with session_scope(self):
+                    tool_builtins.forget_fetched_pages()  # a new request reads pages afresh
                     self._repl_extension_fire("line_start", line=line)
                     result = self._execute_line(line, emit=emit)
                     return result

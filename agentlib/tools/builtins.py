@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+import threading
 import time
 import types
 from typing import Any, Optional, Union
@@ -673,14 +674,78 @@ def _pdf_bytes_to_text(data: bytes) -> str:
         return f"(Could not parse PDF: {e})"
 
 
+# Pages fetched a moment ago, so that reading one in parts, or again with another ``find``,
+# does not download it again: url -> (when, final url, "pdf" or "html", text). Kept briefly
+# and dropped when a new line is run (``AgentSession.execute_line``), so a request that
+# checks a page for changes sees the page as it is now.
+_PAGE_CACHE: "dict[str, tuple]" = {}
+_PAGE_CACHE_SECONDS = 120
+_PAGE_CACHE_PAGES = 8
+_PAGE_CACHE_LOCK = threading.Lock()
+
+
+def _kept_page(url: str) -> Optional[tuple]:
+    with _PAGE_CACHE_LOCK:
+        hit = _PAGE_CACHE.get(url)
+        if hit is not None and time.time() - hit[0] > _PAGE_CACHE_SECONDS:
+            _PAGE_CACHE.pop(url, None)
+            hit = None
+        return hit
+
+
+def _keep_page(url: str, final_url: str, kind: str, text: str) -> None:
+    with _PAGE_CACHE_LOCK:
+        _PAGE_CACHE.pop(url, None)
+        _PAGE_CACHE[url] = (time.time(), final_url, kind, text)
+        while len(_PAGE_CACHE) > _PAGE_CACHE_PAGES:
+            _PAGE_CACHE.pop(next(iter(_PAGE_CACHE)))
+
+
+def forget_fetched_pages() -> None:
+    with _PAGE_CACHE_LOCK:
+        _PAGE_CACHE.clear()
+
+
+def _page_result(prefix: str, kind: str, text: str, *, find: str, max_chars: int, part: int) -> str:
+    """What the model is given of a fetched page or PDF whose content is ``text``."""
+    from agentlib.tools.pagetext import cut_note, page_report, part_of, select_passages
+
+    if kind == "pdf":
+        head = prefix + "Content-Type: PDF (extracted text)\n\n"
+        if not text.strip():
+            return head + "(No extractable text from this PDF; it may be image-only or encrypted.)"
+        if part > 0:
+            return head + part_of(text, part, max_chars)
+        shown, cut = select_passages(text, find, max_chars)
+        if cut:
+            shown += "\n\n[Document cut: " + cut_note(text, len(shown), max_chars) + " To jump to something, call fetch_page again with find set to what you need.]"
+        return head + shown
+    title, excerpt = page_report(text, find=find, max_chars=max_chars, part=part)
+    excerpt = (excerpt or "").strip()
+    if excerpt:
+        parts = [prefix]
+        if (title or "").strip():
+            parts.append(f"Title: {(title or '').strip()}\n\n")
+        parts.append(excerpt)
+        return "".join(parts)
+    plain = re.sub(r"<[^>]*>", " ", text)
+    plain = re.sub(r"\s+", " ", plain).strip()
+    return prefix + plain[:5000]
+
+
 def _fetch_single_page(
-    url: str, *, settings: Any = None, find: str = "", max_chars: int = FETCH_PAGE_BODY_TEXT_MAX
+    url: str, *, settings: Any = None, find: str = "", max_chars: int = FETCH_PAGE_BODY_TEXT_MAX, part: int = 0
 ) -> str:
     url = _scalar_to_str(url, "").strip()
     if not url:
         return "Fetch error: empty url string."
     if not re.match(r"^https?://", url, re.IGNORECASE):
         return f"Fetch error: URL must start with http:// or https:// (got {url!r})."
+    kept = _kept_page(url)
+    if kept is not None:
+        _when, final_url, kind, text = kept
+        prefix = f"Fetched URL: {url}\nFinal URL: {final_url}\n\n"
+        return _page_result(prefix, kind, text, find=find, max_chars=max_chars, part=part)
     headers = {
         "User-Agent": (
             "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) "
@@ -719,41 +784,17 @@ def _fetch_single_page(
             prefix = "[After automatic retry] " + prefix
 
         if _response_looks_like_pdf(resp, raw_bytes):
-            if _settings_get_bool(settings, "agent", "fetch_page_pdf_to_text", True):
-                pdf_text = _pdf_bytes_to_text(raw_bytes)
-                if not pdf_text.strip():
-                    pdf_text = (
-                        "(No extractable text from this PDF; it may be image-only or encrypted.)"
-                    )
-                else:
-                    from agentlib.tools.pagetext import select_passages
-
-                    total = len(pdf_text)
-                    pdf_text, cut = select_passages(pdf_text, find, max_chars)
-                    if cut:
-                        pdf_text += (
-                            f"\n\n[Document cut: showing {len(pdf_text)} of {total} characters. "
-                            "To see other parts, call fetch_page again with find set to what you need.]"
-                        )
-                return prefix + "Content-Type: PDF (extracted text)\n\n" + pdf_text
-            return (
-                prefix
-                + "Content-Type: PDF (binary). Text extraction is disabled "
-                "(agent.fetch_page_pdf_to_text=false). Enable it to receive extracted text.\n"
-            )
-
-        raw_html = resp.text or ""
-        title, excerpt = page_report(raw_html, find=find, max_chars=max_chars)
-        excerpt = (excerpt or "").strip()
-        if excerpt:
-            parts = [prefix]
-            if (title or "").strip():
-                parts.append(f"Title: {(title or '').strip()}\n\n")
-            parts.append(excerpt)
-            return "".join(parts)
-        text = re.sub(r"<[^>]*>", " ", raw_html)
-        text = re.sub(r"\s+", " ", text).strip()
-        return prefix + text[:5000]
+            if not _settings_get_bool(settings, "agent", "fetch_page_pdf_to_text", True):
+                return (
+                    prefix
+                    + "Content-Type: PDF (binary). Text extraction is disabled "
+                    "(agent.fetch_page_pdf_to_text=false). Enable it to receive extracted text.\n"
+                )
+            kind, text = "pdf", _pdf_bytes_to_text(raw_bytes)
+        else:
+            kind, text = "html", resp.text or ""
+        _keep_page(url, final_url, kind, text)
+        return _page_result(prefix, kind, text, find=find, max_chars=max_chars, part=part)
     if last_exc is not None:
         return f"Fetch error: {last_exc}"
     return f"Fetch error: could not retrieve {url!r} after retry."
@@ -771,11 +812,21 @@ def fetch_page(
     - Pass a string URL (single fetch; used by search_web helpers).
     - Pass a parameters dict with ``url`` and/or ``urls`` (non-empty strings) and optionally
       ``find``: what the caller is looking for. A page longer than its share of ``max_chars``
-      is cut to its opening plus the parts that match ``find``.
+      is cut to its opening plus the parts that match ``find``. ``part`` (from 1) reads one
+      page in order instead, a share of ``max_chars`` at a time.
+
+    A page is kept for two minutes after it is fetched, and no longer than the request
+    that fetched it, so reading it in parts, or again with another ``find``, does not
+    download it again.
     """
     find = ""
+    part = 0
     if isinstance(url_or_params, dict):
         find = _scalar_to_str(url_or_params.get("find"), "").strip()
+        try:
+            part = max(0, int(str(url_or_params.get("part") or 0).strip()))
+        except ValueError:
+            return "Fetch error: part is a number, 1 or more."
     urls: list[str]
     if isinstance(url_or_params, str):
         u = url_or_params.strip()
@@ -797,10 +848,12 @@ def fetch_page(
             f"(got {len(urls)}). Split into multiple tool calls."
         )
 
+    if part and len(urls) > 1:
+        return "Fetch error: part reads one page in order; give a single url with it."
     per_page = max(1500, (int(max_chars) - 300) // len(urls))
     parts_out: list[str] = []
     for i, u in enumerate(urls, start=1):
-        block = _fetch_single_page(u, settings=settings, find=find, max_chars=per_page)
+        block = _fetch_single_page(u, settings=settings, find=find, max_chars=per_page, part=part)
         if len(urls) > 1:
             header = f"=== Page {i}/{len(urls)} ===\n"
             parts_out.append(header + block)

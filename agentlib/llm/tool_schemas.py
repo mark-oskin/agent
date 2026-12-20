@@ -158,6 +158,13 @@ _CORE_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     "to its opening plus the parts that match this."
                 ),
             },
+            "part": {
+                "type": "integer",
+                "description": (
+                    "Read a long page in order: 1 for its first part, 2 for the next, and so on. "
+                    "Use it with a single url when a result says the page was cut and you need all of it."
+                ),
+            },
         },
         "additionalProperties": False,
     },

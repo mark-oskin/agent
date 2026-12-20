@@ -137,3 +137,63 @@ def test_search_that_finds_nothing_new_says_so():
     assert "no pages you have not already been given" in second
     deps.search_web = lambda q, params=None: listing + "\n- C\n  https://c.example/z\n  snippet"
     assert "no pages you have not" not in _run_search_web(deps, {"query": "other"}, seen)
+
+
+def test_a_cut_page_can_be_read_in_order_part_by_part():
+    from agentlib.tools.pagetext import split_parts
+
+    _title, text = html_to_text(_reference_page())
+    parts = split_parts(text, 4000)
+    assert all(len(p) <= 4000 for p in parts) and len(parts) > 5
+    assert "\n\n".join(parts).split() == text.split()  # nothing lost, nothing repeated
+    _t, cut = page_report(_reference_page(), find="who won the Senate", max_chars=4000)
+    assert f"part=1, then part=2 and so on (it has {len(parts)} parts)" in cut
+    _t, first = page_report(_reference_page(), max_chars=4000, part=1)
+    assert first.startswith(parts[0]) and f"[Part 1 of {len(parts)} of this page ({len(text)} characters in all)." in first
+    assert "same url and part=2" in first
+    _t, last = page_report(_reference_page(), max_chars=4000, part=len(parts))
+    assert last.startswith(parts[-1]) and "This is the last part.]" in last
+    _t, beyond = page_report(_reference_page(), max_chars=4000, part=len(parts) + 1)
+    assert beyond == f"[This page has {len(parts)} parts; there is no part {len(parts) + 1}.]"
+    _t, whole = page_report("<html><body><p>A short page of text.</p></body></html>", max_chars=4000, part=2)
+    assert "A short page of text." in whole and "no other parts" in whole
+
+
+def test_a_page_is_downloaded_once_while_it_is_read_in_parts(monkeypatch):
+    from agentlib.tools import builtins as B
+
+    B.forget_fetched_pages()
+    calls = []
+
+    class _Resp:
+        status_code = 200
+        url = "https://example.org/final"
+        headers = {"content-type": "text/html"}
+        content = b""
+        text = _reference_page()
+
+    monkeypatch.setattr(B.requests, "get", lambda url, **kw: calls.append(url) or _Resp())
+    a = B.fetch_page({"url": "https://example.org/e", "find": "Senate"}, max_chars=4000)
+    b = B.fetch_page({"url": "https://example.org/e", "part": 2}, max_chars=4000)
+    c = B.fetch_page({"url": "https://example.org/e", "find": "governors"}, max_chars=4000)
+    assert calls == ["https://example.org/e"]
+    assert "[Page cut: showing" in a and "[Part 2 of" in b and "Final URL: https://example.org/final" in c
+    assert "single url" in B.fetch_page({"urls": ["https://example.org/e", "https://example.org/f"], "part": 1})
+    assert "part is a number" in B.fetch_page({"url": "https://example.org/e", "part": "two"})
+    # A copy older than a few minutes is fetched again.
+    monkeypatch.setattr(B, "_PAGE_CACHE_SECONDS", -1)
+    B.fetch_page({"url": "https://example.org/e"}, max_chars=4000)
+    assert len(calls) == 2
+    B.forget_fetched_pages()
+
+
+def test_web_tools_are_sized_for_the_model_of_the_session_using_them(monkeypatch):
+    from agentlib.session_context import session_scope
+    from tests.harness import build_test_session
+
+    app, sess = build_test_session(monkeypatch, verbose=0)
+    seen = []
+    monkeypatch.setattr(app, "tool_output_budget", lambda profile=None: seen.append(profile) or 50000)
+    with session_scope(sess):
+        assert app._profile_in_use() is sess.primary_profile
+    assert app._profile_in_use() is None

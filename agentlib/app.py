@@ -287,6 +287,14 @@ class AgentApp:
             return model_max, model_max
         return self.FALLBACK_CONTEXT_TOKENS, self.FALLBACK_CONTEXT_TOKENS
 
+    @staticmethod
+    def _profile_in_use():
+        """The model profile of the session running on this thread, if there is one. A tool
+        is sized for the model that will read its result, which is that session's."""
+        from agentlib.session_context import current_session
+
+        return getattr(current_session(), "primary_profile", None)
+
     def tool_output_budget(self, profile=None) -> int:
         """Most characters of one tool result to give the model: about a quarter of its window."""
         tokens, _ = self.context_window(profile)
@@ -1055,10 +1063,10 @@ class AgentApp:
                 query,
                 params=params,
                 settings=self.settings,
-                max_chars=int(self.tool_output_budget(None) * 0.9),
+                max_chars=int(self.tool_output_budget(self._profile_in_use()) * 0.9),
             ),
             fetch_page=lambda p: tool_builtins.fetch_page(
-                p, settings=self.settings, max_chars=int(self.tool_output_budget(None) * 0.9)
+                p, settings=self.settings, max_chars=int(self.tool_output_budget(self._profile_in_use()) * 0.9)
             ),
             run_command=tool_builtins.run_command,
             use_git=tool_builtins.use_git,
@@ -1108,7 +1116,7 @@ class AgentApp:
                 params,
                 result,
                 deliverable_reminder=deliverable_reminder,
-                tool_output_max=tool_output_max or self.tool_output_budget(None),
+                tool_output_max=tool_output_max or self.tool_output_budget(self._profile_in_use()),
                 **kwargs,
             ),
             tool_output_budget=self.tool_output_budget,

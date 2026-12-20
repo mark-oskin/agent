@@ -281,6 +281,18 @@ def select_passages(text: str, query: str, max_chars: int) -> Tuple[str, bool]:
         chosen.update(extra)
         used += cost
 
+    # Room left over goes to what follows the chosen blocks, a block at a time: a heading
+    # that matched is of no use without the text under it, and a fuller excerpt saves a
+    # second fetch.
+    grew = True
+    while grew:
+        grew = False
+        for i in range(1, n):
+            if i not in chosen and (i - 1) in chosen and used + len(blocks[i]) + 2 <= budget:
+                chosen.add(i)
+                used += len(blocks[i]) + 2
+                grew = True
+
     parts: List[str] = []
     prev = -1
     for i in sorted(chosen):
@@ -293,14 +305,62 @@ def select_passages(text: str, query: str, max_chars: int) -> Tuple[str, bool]:
     return "\n\n".join(parts)[:max_chars], True
 
 
-def page_report(html_text: str, *, find: str = "", max_chars: int = 8000) -> Tuple[str, str]:
-    """``(title, body)`` for a fetched page: its text, cut to ``max_chars`` around ``find``.
+def split_parts(text: str, max_chars: int) -> List[str]:
+    """``text`` in order, as parts of at most ``max_chars``, broken between blocks."""
+    max_chars = max(200, int(max_chars))
+    parts: List[str] = []
+    cur = ""
+    for blk in _blocks((text or "").strip(), max_block=max_chars):
+        while len(blk) > max_chars:  # one line longer than a part
+            if cur:
+                parts.append(cur)
+                cur = ""
+            parts.append(blk[:max_chars])
+            blk = blk[max_chars:]
+        if cur and len(cur) + 2 + len(blk) > max_chars:
+            parts.append(cur)
+            cur = blk
+        else:
+            cur = f"{cur}\n\n{blk}" if cur else blk
+    if cur:
+        parts.append(cur)
+    return parts or [""]
+
+
+def part_of(text: str, part: int, max_chars: int) -> str:
+    """Part ``part`` (from 1) of ``text`` read in order, with a note saying where it stands."""
+    parts = split_parts(text, max_chars)
+    n = len(parts)
+    if n == 1:
+        return parts[0] + ("\n\n[This is the whole page; it has no other parts.]" if part > 1 else "")
+    if part > n:
+        return f"[This page has {n} parts; there is no part {part}.]"
+    note = f"[Part {part} of {n} of this page ({len(text)} characters in all)."
+    note += f" For the next, call fetch_page with the same url and part={part + 1}.]" if part < n else " This is the last part.]"
+    return parts[part - 1] + "\n\n" + note
+
+
+def cut_note(text: str, shown: int, max_chars: int, what: str = "") -> str:
+    """What a reader of a cut page or document is told: how much is shown and how to read the rest."""
+    n = len(split_parts(text, max_chars))
+    return (
+        f"showing {shown} of {len(text)} characters{f' ({what})' if what else ''}. "
+        f"To read all of it in order, give the same url with part=1, then part=2 and so on "
+        f"(it has {n} parts)."
+    )
+
+
+def page_report(html_text: str, *, find: str = "", max_chars: int = 8000, part: int = 0) -> Tuple[str, str]:
+    """``(title, body)`` for a fetched page: its text, cut to ``max_chars`` around ``find``,
+    or, with ``part``, that part of it read in order.
 
     The body ends with a bracketed note when the page had almost no text or was cut, so the
     reader knows what it is and is not looking at.
     """
     title, text = html_to_text(html_text)
     total = len(text)
+    if part > 0:
+        return title, part_of(text, part, max_chars)
     if total < _THIN_TEXT_CHARS and len(html_text or "") > _THIN_HTML_CHARS:
         note = (
             "[This page has almost no readable text: its content is probably drawn by JavaScript, "
@@ -317,7 +377,7 @@ def page_report(html_text: str, *, find: str = "", max_chars: int = 8000) -> Tup
             what = f"the opening and the parts matching: {' '.join(present)}"
         else:
             what = "the opening only"
-        note = f"[Page cut: showing {len(excerpt)} of {total} characters ({what})."
+        note = "[Page cut: " + cut_note(text, len(excerpt), max_chars, what)
         if absent:
             # A plain "not on this page" stops the model fetching the same page again and
             # again with new words, and keeps it from inventing what it could not find.
@@ -326,6 +386,6 @@ def page_report(html_text: str, *, find: str = "", max_chars: int = 8000) -> Tup
                 "Fetching it again will not find them."
             )
         if present:
-            note += " To see other parts, call fetch_page again with find set to what you need."
+            note += " To jump to something else, call fetch_page again with find set to what you need."
         excerpt += "\n\n" + note + "]"
     return title, excerpt
