@@ -2033,11 +2033,47 @@ class AgentSession:
             sink_print_compat(traceback.format_exc())
             return SessionLineResult()
 
+    @staticmethod
+    def _shipped_extensions_dir() -> Path:
+        """The ``extensions`` directory that comes with the agent."""
+        return Path(__file__).resolve().parent.parent / "extensions"
+
+    @staticmethod
+    def _extension_path_is_explicit(raw: str) -> bool:
+        """``./x``, ``../x``, ``/x`` and ``~/x`` say where the file is; a bare name does not."""
+        text = str(raw).strip()
+        return text.startswith(("./", "../", "~", ".\\", "..\\")) or os.path.isabs(text)
+
+    def _resolve_extension_path(self, raw: str) -> Path:
+        """The file ``/load NAME`` means. ``.py`` may be left off.
+
+        A path that says where it is (``./x.py``, ``../x.py``, ``/a/x.py``, ``~/x.py``) is that
+        file and nothing else. Any other name is looked for in the session's directory first,
+        then among the extensions that come with the agent, then from the agent's own
+        directory (so ``extensions/code.py`` works from anywhere).
+        """
+        text = str(raw).strip()
+        here = Path(self._resolve_session_path(text))
+        places = [here.parent]
+        if not self._extension_path_is_explicit(text):
+            shipped = self._shipped_extensions_dir()
+            places += [(shipped / text).parent, (shipped.parent / text).parent]
+        for place in places:
+            for name in (here.name, here.name + ".py"):
+                if (place / name).is_file():
+                    return (place / name).resolve()
+        return here.resolve()
+
+    def _extension_not_found(self, raw: str, path: Path) -> str:
+        if self._extension_path_is_explicit(raw):
+            return f"/load: not a file: {path}"
+        return f"/load: no extension named {str(raw).strip()!r} in {path.parent} or {self._shipped_extensions_dir()}"
+
     def _repl_load_describe_extension_options(self, path: Path) -> SessionLineResult:
         """Import ``path`` ephemerally and print ``describe_repl_load_options()`` if present."""
         path = path.resolve()
         if not path.is_file():
-            sink_print_compat(f"/load: not a file: {path}")
+            sink_print_compat(self._extension_not_found(path.name, path))
             return SessionLineResult()
         digest = hashlib.sha256(str(path).encode("utf-8")).hexdigest()[:12]
         module_name = f"repl_ext_doc_{digest}"
@@ -2104,7 +2140,7 @@ class AgentSession:
                 return SessionLineResult()
             path_tokens = parts[2:]
             path_raw = shlex.join(path_tokens) if len(path_tokens) > 1 else path_tokens[0]
-            path = Path(self._resolve_session_path(path_raw)).resolve()
+            path = self._resolve_extension_path(path_raw)
             return self._repl_load_describe_extension_options(path)
         rest = parts[1:]
         help_idx: Optional[int] = None
@@ -2123,7 +2159,7 @@ class AgentSession:
                 sink_print_compat(f"/load: {err}")
                 return SessionLineResult()
             path_raw = shlex.join(path_tokens) if len(path_tokens) > 1 else path_tokens[0]
-            path = Path(self._resolve_session_path(path_raw)).resolve()
+            path = self._resolve_extension_path(path_raw)
             return self._repl_load_describe_extension_options(path)
         err, path_tokens, raw_flags = _split_repl_load_path_and_flags(parts)
         if err:
@@ -2133,9 +2169,9 @@ class AgentSession:
         for w in flag_warn:
             sink_print_compat(f"/load: {w}")
         path_raw = shlex.join(path_tokens) if len(path_tokens) > 1 else path_tokens[0]
-        path = Path(self._resolve_session_path(path_raw)).resolve()
+        path = self._resolve_extension_path(path_raw)
         if not path.is_file():
-            sink_print_compat(f"/load: not a file: {path}")
+            sink_print_compat(self._extension_not_found(path_raw, path))
             return SessionLineResult()
         if self._repl_drop_loaded_extension_path(path):
             sink_print_compat("/load: replacing earlier registration of the same file.")

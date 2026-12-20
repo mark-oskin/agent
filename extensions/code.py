@@ -1,7 +1,7 @@
 """
 ``/code``: make a code change, then run the project's tests until they pass.
 
-Load with ``/load extensions/code.py`` (from the repo root) or an absolute path.
+Load with ``/load code``.
 
 One agent does the work in the current conversation. The extension supplies the part a small
 model is unreliable at: it runs the tests itself and reads the exit code, so "done" means the

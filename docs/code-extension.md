@@ -10,7 +10,7 @@ description: /code makes a code change with one agent, then runs the project tes
 Load with:
 
 ```text
-/load extensions/code.py
+/load code
 ```
 
 Use an **absolute path** if your session cwd is not the repository root. It works the same in the plain REPL and in each `agent_tui` lane.

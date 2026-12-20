@@ -1,7 +1,7 @@
 """
 ``/explain``: an account of how the last answer was reached, from the record of the run.
 
-Load with ``/load extensions/explain.py`` (from the repo root) or an absolute path.
+Load with ``/load explain``.
 
     /explain              how the last request was handled
     /explain QUESTION     answer a question about it ("why did you skip the tests?")

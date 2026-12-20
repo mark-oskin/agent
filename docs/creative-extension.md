@@ -8,7 +8,7 @@ description: An experimental extension that brainstorms a request in rounds, kee
 An experiment. `/creative` trades time for a less conventional answer: it has the model brainstorm several ways to answer a request, sorts them (by originality, unless `favor=` says otherwise), repeats from the best ones, and then answers by developing the idea ranked first.
 
 ```text
-/load extensions/creative.py
+/load creative
 /creative Invent a board game for two players that uses a chessboard and a handful of coins.
 ```
 

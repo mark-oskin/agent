@@ -8,7 +8,7 @@ description: An extension that reports how the last answer was reached, from the
 `/explain` gives an account of how the last answer was reached. It works from the record of that request: the reasoning of each step, the tools that were called, what they returned, and the answer.
 
 ```text
-/load extensions/explain.py
+/load explain
 /explain
 /explain Which orders did you leave out of the totals, and why?
 ```

@@ -13,12 +13,19 @@ REPL **extensions** are ordinary **Python files** you load at runtime. They regi
 
 | Command | Purpose |
 |---------|---------|
-| `/load FILE.py [ … --flags ]` | Execute the module and call `register_repl(session, registry)`. Path is resolved relative to the session working directory unless absolute. |
+| `/load NAME [ … --flags ]` | Execute the module and call `register_repl(session, registry)`. `NAME` is a file or the name of an extension; see [Which file is loaded](#which-file-is-loaded). |
 | `/load FILE.py --help` or `/load FILE.py -h` | Print load options for that file **without** registering (via `describe_repl_load_options()` if defined). |
 | `/load info FILE.py` | Same documentation path as `--help`. |
 | `/unload` | Remove **all** loaded extensions and their slash commands. |
 | `/extensions` | List loaded extension paths, registered command names, and normalized load flags. |
 | `/tokens` | Alias for **`/usage`**: show last Ollama prompt/completion token usage when available. |
+
+### Which file is loaded
+
+`.py` may be left off, so `/load explain` and `/load explain.py` are the same.
+
+- A name that says where the file is (`./here.py`, `../here.py`, `/abs/here.py`, `~/here.py`) is that file and nothing else.
+- Any other name is looked for in the session's working directory first, then among the extensions that come with the agent. So `/load explain` loads the bundled `extensions/explain.py` from any directory, unless the working directory has an `explain.py` of its own.
 
 Bare **`/load`** prints built-in usage: `register_repl`, `registry.register_command`, `registry.register_help`, post-load return values, and the `--help` / `info` forms.
 

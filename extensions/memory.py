@@ -1,7 +1,7 @@
 """
 ``/memory``: keep facts from one conversation to the next in a Markdown file.
 
-Load with ``/load extensions/memory.py`` (from the repo root) or an absolute path.
+Load with ``/load memory``.
 
     /memory load FILE            put FILE into the conversation (read only)
     /memory start FILE           the same, and save new facts to FILE from now on

@@ -1,7 +1,7 @@
 """
 ``/creative``: brainstorm several ways to answer a request, keep the most original, then answer.
 
-Load with ``/load extensions/creative.py`` (from the repo root) or an absolute path.
+Load with ``/load creative``.
 
 An experiment. Each round gives the request to the model several times with thinking on,
 each time with a different angle to come at it from. A sorting pass then states what the

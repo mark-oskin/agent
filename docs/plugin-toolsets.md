@@ -47,7 +47,7 @@ Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `trigg
 | **Plugin toolset** | **LLM** `tool_call` handlers | `/tools enable NAME` |
 | **`/load` extension** | **Slash** commands (`/queue`, `/code`, …) | `/load path/to/extension.py` |
 
-Some features use **both** (for example **queue**: toolset `queue` + optional `/load extensions/queue_control.py`).
+Some features use **both** (for example **queue**: toolset `queue` + optional `/load queue_control`).
 
 ---
 

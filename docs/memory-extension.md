@@ -8,7 +8,7 @@ description: An extension that keeps facts from one conversation to the next in 
 `/memory` keeps facts from one conversation to the next in a Markdown file that you name. The file is read into the conversation, and while it is started, new facts worth keeping are appended to it.
 
 ```text
-/load extensions/memory.py
+/load memory
 /memory start notes.md
 ```
 

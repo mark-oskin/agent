@@ -80,7 +80,7 @@ Document this in prompts so the model does not treat it as an error string unles
 Load once per session (path is from your working directory or absolute):
 
 ```text
-/load extensions/queue_control.py
+/load queue_control
 ```
 
 ### Help line

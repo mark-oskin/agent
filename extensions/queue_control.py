@@ -1,7 +1,7 @@
 """
 REPL commands for the global in-memory queues defined in ``tools.queue``.
 
-Load with ``/load extensions/queue_control.py`` (from repo root or an absolute path).
+Load with ``/load queue_control``.
 The same store is used by the ``queue`` toolset (``list_add``, ``list_remove``, …).
 """
 
