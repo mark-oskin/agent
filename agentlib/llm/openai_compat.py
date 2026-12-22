@@ -218,9 +218,12 @@ def omlx_default_model(base_url: str, api_key: str = "", *, timeout: float = 5.0
 
 
 def current_request_start(messages: list) -> int:
-    """Where the request being worked on begins: the index after the last user message."""
+    """Where the request being worked on begins: the index after the last user message.
+    A note the user added while the model worked continues the request; it does not start one."""
+    from agentlib.steering import is_steer_message
+
     for i in range(len(messages) - 1, -1, -1):
-        if isinstance(messages[i], dict) and messages[i].get("role") == "user":
+        if isinstance(messages[i], dict) and messages[i].get("role") == "user" and not is_steer_message(messages[i]):
             return i + 1
     return 0
 

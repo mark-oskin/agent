@@ -164,6 +164,10 @@ def sink_emit(ev: dict) -> None:
         _cli_finish_thinking()
         return
 
+    if typ == "steer":
+        print(f"[Note added for the model] {text}", file=sys.stderr, flush=flush)
+        return
+
     if typ == "thinking":
         if not _cli_thinking_open.get():
             print("[Thinking]", file=sys.stderr, flush=flush)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Callable, Dict, Iterator, List, Optional, Tuple
@@ -37,6 +38,32 @@ def assistant_answer_was_streamed() -> bool:
     return bool(_assistant_answer_streamed.get()) or cli_answer_display_nonempty()
 
 
+class StreamStopped(BaseException):
+    """The reply being read was stopped on purpose (see :func:`stoppable`). Not an error:
+    it passes the handlers that retry or report a failed call."""
+
+
+_stop_check: ContextVar[Optional[Callable[[], bool]]] = ContextVar("_stream_stop_check", default=None)
+
+
+@contextmanager
+def stoppable(check: Optional[Callable[[], bool]]):
+    """While this is open, a reply being streamed on this thread is given up with
+    :class:`StreamStopped` as soon as ``check()`` is true. Closing the connection is what
+    makes the server stop generating."""
+    token = _stop_check.set(check)
+    try:
+        yield
+    finally:
+        _stop_check.reset(token)
+
+
+def _stop_if_asked() -> None:
+    check = _stop_check.get()
+    if check is not None and check():
+        raise StreamStopped()
+
+
 def iter_ollama_ndjson_lines_from_response(response) -> Iterator[str]:
     """
     Yield complete newline-delimited JSON lines from a streamed Ollama ``/api/chat`` body.
@@ -48,6 +75,7 @@ def iter_ollama_ndjson_lines_from_response(response) -> Iterator[str]:
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buf = ""
     for chunk in response.iter_content(chunk_size=65536, decode_unicode=False):
+        _stop_if_asked()
         if not chunk:
             continue
         if not isinstance(chunk, bytes):
@@ -73,6 +101,7 @@ def iter_openai_sse_data_objects(response) -> Iterator[dict]:
     decoder = codecs.getincrementaldecoder("utf-8")("replace")
     buf = ""
     for chunk in response.iter_content(chunk_size=65536, decode_unicode=False):
+        _stop_if_asked()
         if not chunk:
             continue
         if not isinstance(chunk, bytes):

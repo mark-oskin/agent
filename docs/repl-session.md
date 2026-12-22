@@ -72,6 +72,25 @@ Use for reproducible setup scripts (e.g. a sequence of `/set` and `/load` lines)
 
 ---
 
+## Adding to a request while the agent works (`agent_tui`)
+
+In `agent_tui` the prompt stays open while the agent works on a request. What you type then is a note for the model, not a new request:
+
+| Key | What happens to the text |
+|---|---|
+| **Enter** | The model reads it at its next step: after the tools it is running return, before it is called again. |
+| **Ctrl+R** | The model reads it now. A reply it is writing is stopped and started again with the note; what it had written is dropped. A tool that is running is left to finish first. With nothing typed, Ctrl+R does this for a note already waiting. |
+| **Ctrl+N** | It is kept as your next request, and runs when this one is finished. |
+| **Esc** | Takes back the notes the model has not read yet, into the prompt. |
+
+- A line that starts with `/` is a command, not a note: it runs when the request is finished. `/send` and `/kill` act at once.
+- If the request finishes before the note can be read (the model was already writing its answer), the note is asked as your next request.
+- Cancelling the request (Ctrl+C twice) drops its waiting notes and queued lines.
+- When the agent is idle, all three keys send the line as usual.
+- The model sees a note as a user message that opens with `[The user adds this while you are working]`. It stays in the conversation, and `/explain` lists it among the steps.
+
+The plain terminal REPL cannot read the keyboard while a request runs, so it has no notes. A program that embeds the agent can call `session.steer(text)` or `session.steer(text, now=True)` from another thread.
+
 ## See also
 
 - [REPL extensions](repl-extensions.md) (`/load` Python extensions — different from **context** JSON)

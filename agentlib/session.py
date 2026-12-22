@@ -7,6 +7,7 @@ import hashlib
 import importlib.util
 import json
 import os
+import threading
 import shlex
 import sys
 import traceback
@@ -297,6 +298,10 @@ class AgentSession:
         self._repl_extensions_loaded: list[_LoadedReplExtension] = []
         # (script path, event, function): what loaded extensions asked to be told about.
         self._repl_extension_listeners: list[tuple[str, str, Callable[..., Any]]] = []
+        # Notes the user added while a request is being worked on (see ``steer``).
+        self._steer_lock = threading.Lock()
+        self._steer_notes: list[str] = []
+        self._steer_restart = False
         self._repl_post_load_depth = 0
 
         self.python_fork_agent = python_fork_agent
@@ -531,6 +536,36 @@ class AgentSession:
     # --- history: the full record, apart from the context the model is sent ---
 
     COMPACTED_NOTE = "(Older messages were summarised here to fit the model's context window.)"
+
+    def steer(self, text: str, *, now: bool = False) -> None:
+        """Add a note to the request being worked on. Safe to call from another thread.
+
+        The model reads it at its next step: after the tools it is running return, before it
+        is called again. With ``now``, a reply the model is writing is stopped and started
+        again with the note (a tool that is running is still left to finish). A note that
+        arrives too late for the request stays until someone takes it (``take_steer_notes``)
+        or the next request starts.
+        """
+        note = str(text or "").strip()
+        with self._steer_lock:
+            if note:
+                self._steer_notes.append(note)
+            if now and self._steer_notes:
+                self._steer_restart = True
+
+    def steer_pending(self) -> list[str]:
+        with self._steer_lock:
+            return list(self._steer_notes)
+
+    def steer_wants_restart(self) -> bool:
+        return self._steer_restart
+
+    def take_steer_notes(self) -> list[str]:
+        """The waiting notes, which are no longer waiting."""
+        with self._steer_lock:
+            notes, self._steer_notes = self._steer_notes, []
+            self._steer_restart = False
+            return notes
 
     def history_sync(self) -> None:
         """Add the messages that are new since the last call to the history."""

@@ -356,7 +356,20 @@ def run_agent_conversation_turn(
     )
     cut_off_replies = 0
     force_compact = False
+    from agentlib.session_context import current_session as _current_session
+
+    # The session whose conversation this is, when it can be given notes while it works.
+    steered = _current_session()
+    if getattr(steered, "messages", None) is not messages or not hasattr(steered, "take_steer_notes"):
+        steered = None
     for _ in range(step_limit):
+        if steered is not None:
+            notes = steered.take_steer_notes()
+            if notes:
+                from agentlib.steering import steer_message
+
+                messages.append(steer_message(notes))
+                sink_emit({"type": "steer", "text": "\n\n".join(notes)})
         native_transport = tool_transport_uses_native(
             tool_call_mode=tool_call_mode, primary_profile=primary_profile
         )
@@ -397,13 +410,25 @@ def run_agent_conversation_turn(
         compacted_after_cut_off = force_compact and did_compact
         force_compact = False
         api_messages = messages_for_agent_api_call(messages, agent_system_message or "")
-        response_text = deps.call_ollama_chat(
-            api_messages,
-            primary_profile,
-            api_et,
-            verbose=verbose,
-            include_second_opinion=include_second_opinion,
-        )
+        try:
+            with llm_streaming.stoppable(steered.steer_wants_restart if steered is not None else None):
+                response_text = deps.call_ollama_chat(
+                    api_messages,
+                    primary_profile,
+                    api_et,
+                    verbose=verbose,
+                    include_second_opinion=include_second_opinion,
+                )
+        except llm_streaming.StreamStopped:
+            # The user asked for their note to be read now: what the model was writing is
+            # dropped, and the next step starts with the note.
+            sink_emit({"type": "thinking_done"})
+            sink_emit({"type": "answer_reset"})
+            consume_last_ollama_raw_message()
+            llm_streaming.reset_assistant_answer_streamed()
+            if not emit_sink_active():
+                reset_cli_answer_display()
+            continue
         raw_ollama_msg = consume_last_ollama_raw_message()
         response_data = deps.parse_agent_json(response_text)
         note = consume_last_json_parse_note()

@@ -24,7 +24,7 @@ def test_tui_ask_user_round_trip(monkeypatch, tmp_path):
             assert sess._conversation_turn_deps.ask_user is not None
             app._set_lane_busy(0, True)
             pr = app.query_one("#prompt", TextArea)
-            assert pr.disabled
+            assert not pr.disabled  # a busy lane takes notes for the model
 
             got: list[str] = []
             th = threading.Thread(
@@ -37,7 +37,7 @@ def test_tui_ask_user_round_trip(monkeypatch, tmp_path):
                 if app._lane_question(0) is not None:
                     break
             assert app._lane_question(0) is not None
-            assert not pr.disabled  # the busy lane accepts the reply
+            assert not pr.disabled
             agent_tui._set_prompt_text(pr, "blue")
             pr.focus()
             await pilot.pause()
@@ -48,7 +48,7 @@ def test_tui_ask_user_round_trip(monkeypatch, tmp_path):
                     break
             assert got == ["blue"]
             assert app._lane_question(0) is None
-            assert pr.disabled  # still busy: the turn continues
+            assert sess.steer_pending() == []  # the reply went to the question, not to the model as a note
             app._set_lane_busy(0, False)
 
     asyncio.run(run())

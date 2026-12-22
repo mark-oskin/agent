@@ -66,6 +66,10 @@ While a turn is running, **Ctrl+C** opens a short prompt (**not** the old toast)
 interrupt to the worker (best-effort cancel), or press **any other key** to close the prompt and keep waiting.
 **Ctrl+T** shows the thinking panel and keeps it open, or hides it (sets ``thinking_panel`` and ``show_thinking``).
 
+While a turn is running the prompt stays open: **Enter** sends the text to the model as a note it reads at
+its next step, **Ctrl+R** makes it read the note now (a reply being written is started again), **Ctrl+N** keeps
+the text as the next request, and **Esc** takes back a note not yet read. A ``/command`` waits for the turn to end.
+
 **Ctrl+Q** quits the app when no modal is open.
 """
 
@@ -289,6 +293,11 @@ def _set_prompt_text(pr: TextArea, s: str) -> None:
     pr.move_cursor((li, len(pr.document[li])))
 
 
+class _TypedLine(str):
+    """A queued line that the user typed (not one sent by an agent or a schedule), so it is
+    run as typing it would be when its turn comes."""
+
+
 class PromptTextArea(TextArea):
     """Multiline prompt with **Enter to send** (like ``Input``).
 
@@ -297,9 +306,25 @@ class PromptTextArea(TextArea):
     """
 
     _NEWLINE_KEYS = frozenset({"shift+enter", "ctrl+j"})
+    # While the agent works: Enter adds the text at its next step, Ctrl+R makes it read the
+    # text now, Ctrl+N keeps it for after, Esc takes back a note not yet read.
+    _WORKING_KEYS = {
+        "ctrl+r": "action_steer_now",
+        "ctrl+n": "action_queue_after",
+        "escape": "action_retract_note",
+    }
 
     async def _on_key(self, event: events.Key) -> None:
         key = event.key
+        if key in self._WORKING_KEYS:
+            try:
+                getattr(self.app, self._WORKING_KEYS[key])()
+            except SkipAction:
+                await super()._on_key(event)
+            else:
+                event.stop()
+                event.prevent_default()
+            return
         if is_copy_selection_key(key):
             event.stop()
             event.prevent_default()
@@ -1511,13 +1536,21 @@ class AgentTuiApp(App[None]):
         return {"ok": True, "queued": False, "lane": lane_idx, "label": label}
 
     def _drain_lane_queue(self, lane: int) -> None:
-        q = self._lane_turn_queues.get(lane)
-        if not q:
-            return
-        nxt = q.pop(0)
-        if not q:
-            self._lane_turn_queues.pop(lane, None)
-        self._run_line(lane, nxt)
+        # A typed command may be one that does not occupy the lane (/send): carry on after it.
+        while 0 <= lane < len(self._sessions) and lane not in self._busy_lanes:
+            sess = self._sessions[lane]
+            q = self._lane_turn_queues.get(lane)
+            if not q:
+                return
+            nxt = q.pop(0)
+            if not q:
+                self._lane_turn_queues.pop(lane, None)
+            if not isinstance(nxt, _TypedLine):
+                self._run_line(lane, nxt)
+                return
+            self._dispatch_typed(lane, str(nxt))
+            if lane >= len(self._sessions) or self._sessions[lane] is not sess:
+                return  # the command closed or moved the agent
 
     def _handle_turn(self, line: str) -> None:
         lane = self._active_lane
@@ -2595,6 +2628,13 @@ class AgentTuiApp(App[None]):
             self._discard_chat_live_answer(lane)
             return
 
+        if t == "steer":
+            # The model has the note now: it is part of the conversation from here.
+            self._commit_chat_live_answer(lane)
+            self._thinking_buf[lane] = ""
+            chat.write(Text.from_markup(f"[bold green]You[/bold green] [dim](added while it worked)[/dim]\n{escape(text)}\n"))
+            return
+
         if t == "thinking_done":
             self._thinking_follow[lane] = False
             return
@@ -2718,10 +2758,10 @@ class AgentTuiApp(App[None]):
 
     def _sync_prompt_enabled(self) -> None:
         pr = self.query_one("#prompt", TextArea)
-        blocked = self._active_lane in self._busy_lanes and self._lane_question(self._active_lane) is None
-        pr.disabled = blocked
-        if not blocked:
-            pr.focus()
+        # Never disabled: what is typed while the agent works is a note for it (Enter, Ctrl+R)
+        # or its next request (Ctrl+N).
+        pr.disabled = False
+        pr.focus()
 
     def _set_lane_busy(self, lane: int, busy: bool) -> None:
         if busy:
@@ -2742,8 +2782,10 @@ class AgentTuiApp(App[None]):
         self._refresh_sidebar_lane(lane)
         self._sync_prompt_enabled()
 
-    def action_submit_prompt_message(self) -> None:
-        """Send the prompt (invoked when Enter is pressed in ``PromptTextArea``)."""
+    def action_submit_prompt_message(self, how: str = "step") -> None:
+        """Send the prompt (invoked when Enter is pressed in ``PromptTextArea``).
+
+        ``how`` matters only while the agent works: see ``_typed_while_working``."""
         pr = self.query_one("#prompt", TextArea)
         if self.screen.focused is not pr or pr.disabled:
             raise SkipAction()
@@ -2754,25 +2796,90 @@ class AgentTuiApp(App[None]):
             return
         if self._answer_lane_question(lane, line):
             return
-        if self._active_lane in self._busy_lanes:
-            return
         self._record_prompt_submission(lane, line)
-        if line.startswith("/send"):
-            self._handle_send(line)
+        if lane in self._busy_lanes:
+            self._typed_while_working(lane, line, how)
             return
-        if line.startswith("/turn"):
-            self._handle_turn(line)
-            return
-        if line.startswith("/kill"):
-            self._handle_kill(line)
-            return
-        if line.startswith("/fork_background"):
-            self._handle_fork_background(line)
-            return
-        if line.startswith("/fork"):
-            self._handle_fork(line)
-            return
+        self._dispatch_typed(lane, line)
+
+    def _dispatch_typed(self, lane: int, line: str) -> None:
+        """Run a line the user typed for ``lane``, which is idle."""
+        if lane == self._active_lane:
+            if line.startswith("/send"):
+                self._handle_send(line)
+                return
+            if line.startswith("/turn"):
+                self._handle_turn(line)
+                return
+            if line.startswith("/kill"):
+                self._handle_kill(line)
+                return
+            if line.startswith("/fork_background"):
+                self._handle_fork_background(line)
+                return
+            if line.startswith("/fork"):
+                self._handle_fork(line)
+                return
         self._run_line(lane, line, typed=True)
+
+    def _typed_while_working(self, lane: int, line: str, how: str) -> None:
+        """A line typed while ``lane`` works on a request.
+
+        Plain text is a note for the model: read at its next step (``step``) or at once, by
+        stopping the reply it is writing (``now``). A command, and anything sent with
+        ``after``, runs when the request is finished.
+        """
+        if line.startswith(("/send", "/kill")) and lane == self._active_lane:
+            # These act on agents, not on this conversation: no reason to wait.
+            (self._handle_send if line.startswith("/send") else self._handle_kill)(line)
+            return
+        shown = escape(line if len(line) <= 200 else line[:200] + "…")
+        if how == "after" or line.startswith("/"):
+            self._lane_turn_queues.setdefault(lane, []).append(_TypedLine(line))
+            self._feedback_chat(lane, f"[dim]Next, when this is finished: {shown}[/dim]")
+            return
+        self._sessions[lane].steer(line, now=(how == "now"))
+        when = "now" if how == "now" else "at the model's next step"
+        self._feedback_chat(lane, f"[dim]Note, to be read {when} (Esc takes it back): {shown}[/dim]")
+
+    def action_steer_now(self) -> None:
+        """Ctrl+R: the model reads the typed note now, or the notes that are waiting."""
+        pr = self.query_one("#prompt", TextArea)
+        lane = self._active_lane
+        if self.screen.focused is not pr or lane >= len(self._sessions):
+            raise SkipAction()
+        if lane not in self._busy_lanes or self._lane_question(lane) is not None:
+            self.action_submit_prompt_message()
+            return
+        if (pr.text or "").strip():
+            self.action_submit_prompt_message(how="now")
+            return
+        sess = self._sessions[lane]
+        if sess.steer_pending():
+            sess.steer("", now=True)
+            self._feedback_chat(lane, "[dim]The waiting note is being read now.[/dim]")
+        else:
+            self._feedback_chat(lane, "[dim]Nothing to add: type a note first.[/dim]")
+
+    def action_queue_after(self) -> None:
+        """Ctrl+N: keep the typed line for when the request in hand is finished."""
+        pr = self.query_one("#prompt", TextArea)
+        if self.screen.focused is not pr:
+            raise SkipAction()
+        self.action_submit_prompt_message(how="after")
+
+    def action_retract_note(self) -> None:
+        """Esc: take back the notes the model has not read yet, into the prompt."""
+        pr = self.query_one("#prompt", TextArea)
+        lane = self._active_lane
+        if self.screen.focused is not pr or lane >= len(self._sessions) or lane not in self._busy_lanes:
+            raise SkipAction()
+        notes = self._sessions[lane].take_steer_notes()
+        if not notes:
+            raise SkipAction()
+        typed = (pr.text or "").strip()
+        _set_prompt_text(pr, "\n\n".join(notes + ([typed] if typed else [])))
+        self._feedback_chat(lane, "[dim]Note taken back.[/dim]")
 
     def _run_line(self, lane: int, line: str, *, typed: bool = False) -> None:
         turn_seq = self._prepare_turn_ui(lane, line)
@@ -2803,15 +2910,27 @@ class AgentTuiApp(App[None]):
 
     def _turn_error(self, lane: int, tb: str) -> None:
         self._set_lane_busy(lane, False)
+        if 0 <= lane < len(self._sessions):
+            self._sessions[lane].take_steer_notes()  # they were about the request that failed
         self._chat_logs[lane].write(Text.from_markup(f"[bold red]Turn error[/bold red]\n{escape(tb)}"))
         self._reset_chat_live_answer(lane)
         self._thinking_buf[lane] = ""
         self._thinking_follow[lane] = False
         self._hide_thinking_panel(lane)
 
+    def _late_notes_become_next(self, lane: int) -> None:
+        """Notes that came too late for the request (it had no further step) are asked next."""
+        if not 0 <= lane < len(self._sessions):
+            return
+        notes = self._sessions[lane].take_steer_notes()
+        if notes:
+            self._lane_turn_queues.setdefault(lane, []).insert(0, _TypedLine("\n\n".join(notes)))
+
     def _turn_cancelled(self, lane: int) -> None:
         """Worker raised KeyboardInterrupt (user confirmed cancel on the interrupt prompt)."""
         self._lane_turn_queues.pop(lane, None)
+        if 0 <= lane < len(self._sessions):
+            self._sessions[lane].take_steer_notes()  # they were about the cancelled request
         self._feedback_chat(lane, "[yellow][Cancelled][/yellow]")
         self._reset_chat_live_answer(lane)
         self._thinking_buf[lane] = ""
@@ -2868,6 +2987,7 @@ class AgentTuiApp(App[None]):
             self._hide_thinking_panel(lane)
             if finalize_busy:
                 self._set_lane_busy(lane, False)
+                self._late_notes_become_next(lane)
                 self._drain_lane_queue(lane)
             if not res.get("quit") and 0 <= lane < self._n:
                 self._refresh_sidebar_lane(lane)
