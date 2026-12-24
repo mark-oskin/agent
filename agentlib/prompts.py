@@ -348,6 +348,8 @@ def normalize_transcript_messages(messages: list) -> list:
         if role == "user":
             content = strip_legacy_agent_turn_user_content(content)
         row: dict = {"role": role, "content": content}
+        if role == "user" and m.get("images"):
+            row["images"] = m["images"]  # pictures sent with the message
         if role == "assistant" and m.get("tool_calls"):
             row["tool_calls"] = m["tool_calls"]
         if role == "tool":

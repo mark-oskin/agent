@@ -303,6 +303,16 @@ class AgentSession:
         self._steer_notes: list[str] = []
         self._steer_restart = False
         self._repl_post_load_depth = 0
+        # Set by ``agentlib.confine.confine``: the one directory this session's tools may touch,
+        # and the only tools it may run. None: not confined.
+        self.confine_dir: Optional[str] = None
+        self.confine_tools: Optional[frozenset] = None
+        # True: every line is a request for the model; "/" and "!" start nothing (a host whose
+        # users must not run commands sets this).
+        self.plain_lines_only = False
+        self.next_request_images: list = []
+        self.page_host: Optional[Callable[[str, str], str]] = None  # set by agent_http: publishes a page
+        self.browser_space: Optional[dict] = None  # a browser of this session's own (tools/web.py)
 
         self.python_fork_agent = python_fork_agent
         self.python_fork_background_agent = python_fork_background_agent
@@ -1462,6 +1472,22 @@ class AgentSession:
         s0 = raw_line.strip()
         if not s0:
             return {"type": "noop", "quit": False}
+        if self.plain_lines_only:
+            with emit_sink_scope(emit):
+                answered, final_answer = self._execute_user_request(s0)
+                from agentlib.llm import streaming as llm_streaming
+
+                self.repl_last_user_query = s0
+                self.repl_last_assistant_answer = (
+                    final_answer.strip() if isinstance(final_answer, str) and final_answer.strip() else None
+                )
+                return {
+                    "type": "turn",
+                    "quit": False,
+                    "answered": bool(answered),
+                    "answer": final_answer,
+                    "answer_streamed": llm_streaming.assistant_answer_was_streamed(),
+                }
 
         # Multi-line /call_python -c: allow pasting code with literal newlines by buffering
         # until shlex sees a closing quote.
@@ -1694,7 +1720,12 @@ class AgentSession:
             skill_suffix=sprompt0,
             cwd=self.session_cwd,
         )
-        self.messages.append({"role": "user", "content": turn_user})
+        user_message: dict = {"role": "user", "content": turn_user}
+        if self.next_request_images:
+            # Pictures sent with this request (base64), for a model that can see them.
+            user_message["images"] = list(self.next_request_images)
+            self.next_request_images = []
+        self.messages.append(user_message)
         _mw = preferred_web_search_tool(et_turn)
         if router_query and _mw:
             from agentlib.llm.tool_schemas import web_search_required_user_content

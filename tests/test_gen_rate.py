@@ -79,7 +79,8 @@ def test_merge_stream_emits_gen_rate_with_ollama_eval_count(monkeypatch):
         stream_user_visible=True,
         show_thinking_enabled=lambda: False,
     )
-    rates = [e["tok_per_sec"] for e in emitted if e.get("type") == "gen_rate"]
+    # The same event type also carries a running count ("tokens"); this is about the rate.
+    rates = [e["tok_per_sec"] for e in emitted if e.get("type") == "gen_rate" and "tok_per_sec" in e]
     assert all(isinstance(r, (int, float)) and r >= 0 for r in rates)
 
 

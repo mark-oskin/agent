@@ -7,6 +7,7 @@ from typing import AbstractSet, Any, Optional, Tuple
 
 from agentlib.agent_json import consume_last_json_parse_note
 from agentlib.prompts import messages_for_agent_api_call
+from agentlib import confine
 from agentlib.sink import sink_emit
 from agentlib.tools import mcp_registry, turn_support
 from agentlib.tools.plugins import plugin_tool_is_repeatable
@@ -873,8 +874,12 @@ def run_agent_conversation_turn(
                         policy_blocked = True
                     else:
                         fetch_pages_executed += n_fetch
+                confined = None if policy_blocked else confine.refusal(str(tool), params)
                 if policy_blocked:
                     pass
+                elif confined:
+                    policy_blocked = True
+                    result = confined
                 elif tool in known and tool not in et and tool != SECOND_OPINION_TOOL_ID:
                     policy_blocked = True
                     result = (

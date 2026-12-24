@@ -79,6 +79,7 @@ When this package is published to an index, you will also be able to run `uv too
 | Help | `./agent.py --help` · or **`agent --help`** |
 | List tools and on/off state | `./agent.py --list-tools` · or **`agent --list-tools`** |
 | Multi-agent TUI | **`agent_tui`** after `uv tool install ".[tui]"` · or `uv run --extra tui python agent_tui.py` (see **Multi-agent Textual UI** below) |
+| Web chat for several people | `./agent_http.py DIR` · or **`agent_http DIR`** after `uv tool install .` (see [docs/http.md](docs/http.md)) |
 
 ## CLI options (summary)
 

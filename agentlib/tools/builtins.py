@@ -513,11 +513,18 @@ def task_list(tasks) -> str:
     return "\n".join(lines)
 
 
+def _confined_get(url, **kw):
+    """``requests.get``, kept to public addresses when the session calling is confined."""
+    from agentlib import confine
+
+    return confine.get(requests.get, url, **kw)
+
+
 def download_file(url, path):
     url = _scalar_to_str(url, "")
     path = _scalar_to_str(path, "")
     try:
-        resp = requests.get(url, timeout=20)
+        resp = _confined_get(url, timeout=20)
         resp.raise_for_status()
         parent = os.path.dirname(os.path.abspath(path))
         if parent and not os.path.isdir(parent):
@@ -756,9 +763,7 @@ def _fetch_single_page(
     for attempt in (0, 1):
         timeout = 12.0 if attempt == 0 else 22.0
         try:
-            resp = requests.get(
-                url, headers=headers, timeout=timeout, allow_redirects=True
-            )
+            resp = _confined_get(url, headers=headers, timeout=timeout, allow_redirects=True)
         except (requests.exceptions.Timeout, requests.exceptions.ConnectionError) as e:
             last_exc = e
             if attempt == 0:

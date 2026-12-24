@@ -144,6 +144,9 @@ def sink_emit(ev: dict) -> None:
         if typ in _TEXTLESS_EVENTS:
             fn({"type": typ})
             return
+        if typ == "gen_rate":
+            fn(dict(ev))  # numbers, not text: ``tok_per_sec`` or ``tokens``
+            return
         payload = {"type": typ, "text": text}
         if end != "\n":
             payload["end"] = end

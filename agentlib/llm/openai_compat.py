@@ -241,8 +241,20 @@ def without_old_reasoning(messages: list, return_reasoning: bool) -> list:
     return out
 
 
-def to_openai_messages(messages: list, return_reasoning: bool = False) -> list:
+def image_data_url(image: Any) -> str:
+    """An image a message carries (base64 text, or already a URL) as a URL a server can be sent."""
+    s = str(image or "").strip()
+    if s.startswith(("data:", "http://", "https://")):
+        return s
+    kind = "jpeg" if s.startswith("/9j/") else "gif" if s.startswith("R0lGOD") else "webp" if s.startswith("UklGR") else "png"
+    return f"data:image/{kind};base64,{s}"
+
+
+def to_openai_messages(messages: list, return_reasoning: bool = False, *, image_parts: bool = True) -> list:
     """The conversation as an OpenAI-style server expects it.
+
+    A user message's ``images`` become ``image_url`` parts of its content; with
+    ``image_parts`` off they are left as ``images`` for the caller to place.
 
     Tool-call arguments become JSON text, every call has an id, and every tool result names
     the id of the call it answers. Fields such servers do not know (``thinking``,
@@ -295,7 +307,11 @@ def to_openai_messages(messages: list, return_reasoning: bool = False) -> list:
             out.append({"role": "tool", "tool_call_id": cid, "content": str(m.get("content") or "")})
         else:
             row = {"role": role, "content": m.get("content") if m.get("content") is not None else ""}
-            if m.get("images"):
+            if m.get("images") and role == "user" and image_parts:
+                row["content"] = [{"type": "text", "text": str(row["content"])}] + [
+                    {"type": "image_url", "image_url": {"url": image_data_url(i)}} for i in m["images"]
+                ]
+            elif m.get("images"):
                 row["images"] = m["images"]
             if thought:
                 row["reasoning_content"] = thought

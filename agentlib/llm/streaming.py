@@ -5,6 +5,7 @@ from __future__ import annotations
 import codecs
 import json
 import re
+import time
 from contextlib import contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -284,6 +285,8 @@ class _VisibleStreamState:
     last_eval_count: int = 0
     has_ollama_eval: bool = False
     cpt_estimator: Optional[CharsPerTokenEstimator] = None
+    made_chars: int = 0  # everything this call has produced so far: reasoning, reply, tool-call arguments
+    made_told_at: float = float("-inf")
 
     def reset_answer_stream(self, *, stream_user_visible: bool = False) -> None:
         """The model restarted its reply: what was shown so far is superseded."""
@@ -315,6 +318,33 @@ def _emit_gen_rate(state: _VisibleStreamState, *, stream_user_visible: bool) -> 
     rate = state.gen_rate.sample_interval(min_elapsed=0.2)
     if rate is not None:
         sink_emit({"type": "gen_rate", "tok_per_sec": rate})
+
+
+def _note_generated(state: _VisibleStreamState, text: object, *, stream_user_visible: bool) -> None:
+    """Tell the front end, about once a second, roughly how many tokens this call has produced.
+
+    It lets a page show that work is going on while nothing else can be shown: during
+    reasoning that is hidden, and while the arguments of a tool call (a whole file, say) are
+    being written. The event is ``gen_rate`` with ``tokens`` and no ``tok_per_sec``.
+    """
+    if not stream_user_visible or not text:
+        return
+    state.made_chars += len(str(text))
+    now = time.monotonic()
+    if now - state.made_told_at >= 1.0:
+        state.made_told_at = now
+        sink_emit({"type": "gen_rate", "tokens": max(1, state.made_chars // 4)})
+
+
+def _tool_call_delta_text(delta_calls: object) -> str:
+    out = []
+    for tc in delta_calls if isinstance(delta_calls, list) else []:
+        fn = tc.get("function") if isinstance(tc, dict) else None
+        if isinstance(fn, dict):
+            out.append(str(fn.get("name") or ""))
+            args = fn.get("arguments")
+            out.append(args if isinstance(args, str) else ("" if args is None else json.dumps(args)))
+    return "".join(out)
 
 
 def _record_gen_tokens(
@@ -572,6 +602,7 @@ def merge_stream_message_chunks(
         msg = data.get("message") or {}
         if msg.get("content"):
             chunk = msg["content"]
+            _note_generated(vis, chunk, stream_user_visible=stream_user_visible)
             vis.finish_thinking()
             prev_content = acc["content"]
             merged_content = _merge_stream_content(prev_content, chunk)
@@ -599,6 +630,7 @@ def merge_stream_message_chunks(
             if show_thinking:
                 vis.show_thinking(tchunk)
             _record_thinking_chunk_tokens(tchunk, vis, stream_user_visible=stream_user_visible)
+            _note_generated(vis, tchunk, stream_user_visible=stream_user_visible)
         if msg.get("tool_calls"):
             tool_calls = merge_partial_tool_calls(tool_calls, msg["tool_calls"])
             if stream_user_visible and vis.tool_mode is not False:
@@ -684,6 +716,7 @@ def merge_hosted_stream_chunks(
             delta = {}
         chunk = delta.get("content") or ""
         if chunk:
+            _note_generated(vis, chunk, stream_user_visible=stream_user_visible)
             vis.finish_thinking()
             prev_content = acc["content"]
             merged_content = _merge_stream_content(prev_content, chunk)
@@ -705,7 +738,9 @@ def merge_hosted_stream_chunks(
                 if show_thinking:
                     vis.show_thinking(tchunk)
                 _record_thinking_chunk_tokens(tchunk, vis, stream_user_visible=stream_user_visible)
+                _note_generated(vis, tchunk, stream_user_visible=stream_user_visible)
         if delta.get("tool_calls"):
+            _note_generated(vis, _tool_call_delta_text(delta["tool_calls"]), stream_user_visible=stream_user_visible)
             tool_calls = merge_partial_tool_calls(tool_calls, delta["tool_calls"])
             if stream_user_visible:
                 vis.tool_mode = True

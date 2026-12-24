@@ -1,0 +1,66 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Chat">
+<meta name="theme-color" content="#1f6f5c">
+<title>Chat</title>
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon.svg">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="stylesheet" href="/app.css">
+</head>
+<body>
+<div id="login" class="screen" hidden>
+  <form id="login-form" class="card">
+    <h1>Log in</h1>
+    <label>Name <input id="login-name" autocomplete="username" autocapitalize="none" spellcheck="false" required></label>
+    <label>Password <input id="login-password" type="password" autocomplete="current-password" required></label>
+    <p id="login-error" class="error" role="alert"></p>
+    <button type="submit" class="primary">Log in</button>
+  </form>
+</div>
+
+<div id="app" class="screen" hidden>
+  <aside id="side">
+    <div class="side-top">
+      <button id="new-chat" class="primary" type="button">New chat</button>
+    </div>
+    <nav id="chat-list" aria-label="Chats"></nav>
+    <div class="side-bottom">
+      <button id="open-pages" type="button">My pages</button>
+      <button id="open-memory" type="button">What I remember</button>
+      <details id="account">
+        <summary><span id="who"></span></summary>
+        <button id="open-everyone" type="button" hidden>Everyone</button>
+        <button id="open-password" type="button">Change password</button>
+        <button id="logout" type="button">Log out</button>
+      </details>
+    </div>
+  </aside>
+  <div id="shade" hidden></div>
+  <main>
+    <header>
+      <button id="menu" type="button" aria-label="Chats">☰</button>
+      <h1 id="title">New chat</h1>
+      <button id="rename" type="button" aria-label="Rename this chat" hidden>✎</button>
+      <button id="delete" type="button" aria-label="Delete this chat" hidden>🗑</button>
+    </header>
+    <section id="messages" aria-live="polite"></section>
+    <section id="panel" hidden></section>
+    <div id="pending" hidden></div>
+    <form id="composer">
+      <button id="attach" type="button" aria-label="Add a picture" title="Add a picture">＋</button>
+      <input id="pick" type="file" accept="image/*" multiple hidden>
+      <textarea id="input" rows="1" placeholder="Ask anything" enterkeyhint="send"></textarea>
+      <button id="stop" type="button" hidden>Stop</button>
+      <button id="send" type="submit" class="primary">Send</button>
+    </form>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body>
+</html>

@@ -24,6 +24,8 @@ def _parse_one_context_message(m: dict, index: int) -> dict:
         raise ValueError(f"message {index}: invalid role {role!r}")
     content = _coerce_message_content(m.get("content"))
     row: dict = {"role": role, "content": content}
+    if role == "user" and isinstance(m.get("images"), list) and m["images"]:
+        row["images"] = [str(i) for i in m["images"]]
     if role == "assistant" and m.get("tool_calls"):
         row["tool_calls"] = m["tool_calls"]
     if role == "tool":

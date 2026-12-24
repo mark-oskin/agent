@@ -17,6 +17,7 @@ dependencies = [
 [project.scripts]
 agent = "agent:main"
 agent_tui = "agent_tui:main"
+agent_http = "agent_http:main"
 
 [project.optional-dependencies]
 tui = [
@@ -27,7 +28,7 @@ browser = [
 ]
 
 [tool.setuptools]
-py-modules = ["agent", "agent_tui", "_bootstrap"]
+py-modules = ["agent", "agent_tui", "agent_http", "_bootstrap"]
 
 [tool.setuptools.packages.find]
 where = ["."]
@@ -36,6 +37,7 @@ exclude = ["tests*", "subtest*"]
 
 [tool.setuptools.package-data]
 "skills" = ["*.json", "references/*.md"]
+"agentlib.webapp" = ["static/*"]
 
 [dependency-groups]
 dev = [

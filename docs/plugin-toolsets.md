@@ -36,6 +36,7 @@ Each module exports a **`TOOLSET`** dict: `name`, `description`, optional `trigg
 | `schedule` | `schedule_add`, `schedule_list`, `schedule_cancel`: the agent asks to be given a command later, once at a time or at an interval. See [Scheduler](schedule.md). |
 | `history` | `history_search`, `history_read`: the agent looks up what was said earlier in its conversation, word for word. Switched on by itself the first time the context is summarised; see [Saving and restoring a session](session-save.md). |
 | `memory` | `memory_write`: the agent saves one fact to the memory file for later conversations. Switched on by `/memory start FILE` and off by `/memory stop`; see [Memory extension](memory-extension.md). |
+| `pages` | `publish_page`: the agent puts a web page or small app it wrote at a link. Works only in the web chat, which switches it on for every chat; see [Web chat for several people](http.md). |
 | `agents` | In **agent_tui**: `agent_start`, `agent_fork`, `agent_ask`, `agent_tell`, `agent_read`, `agent_list`, `agent_stop`. Start helper agents, give them work, read their answers and stop them. On by default there. See [Helper agents](agents.md). |
 
 ---

@@ -19,7 +19,7 @@ import threading
 from dataclasses import dataclass, field
 from typing import Any, Dict, Iterator, List, Optional, Tuple
 
-from agentlib.llm.openai_compat import to_openai_messages
+from agentlib.llm.openai_compat import image_data_url, to_openai_messages
 
 # Responses remembered for each (server, model); the oldest are dropped first.
 MAX_REMEMBERED = 32
@@ -33,7 +33,7 @@ def to_input_items(messages: list) -> list:
     the server stores.
     """
     out: list = []
-    for m in to_openai_messages(messages):
+    for m in to_openai_messages(messages, image_parts=False):
         role = m.get("role")
         if role == "tool":
             out.append({"type": "function_call_output", "call_id": m.get("tool_call_id"), "output": m.get("content") or ""})
@@ -44,8 +44,7 @@ def to_input_items(messages: list) -> list:
         if images and role == "user":
             parts: list = [{"type": "input_text", "text": text}]
             for img in images:
-                url = img if str(img).startswith(("data:", "http://", "https://")) else f"data:image/png;base64,{img}"
-                parts.append({"type": "input_image", "image_url": url})
+                parts.append({"type": "input_image", "image_url": image_data_url(img)})
             out.append({"role": "user", "content": parts})
         elif text or not calls:
             out.append({"role": role, "content": text})

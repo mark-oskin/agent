@@ -502,23 +502,57 @@ def _truthy(v: object) -> bool:
 # Playwright's sync API must be used from the thread that started it, and the agent calls
 # tools from whichever thread runs the turn (each TUI lane has its own). Every browser
 # operation is therefore handed to a single worker thread.
+#
+# There is one browser for the program unless a session names a space of its own
+# (``session.browser_space = {"key": ...}``): a host that serves several people gives each
+# chat one, so that nobody sees another's pages or cookies. A session that is confined
+# (``agentlib.confine``) always gets a browser with no window and no saved profile, whose
+# every connection goes through ``agentlib.egress.PublicOnlyProxy``.
 
 
 class _State:
-    pw: Any = None
-    browser: Any = None
-    context: Any = None
-    page: Any = None
-    launched_with: Optional[tuple] = None
-    next_ref: int = 1
-    items: List[dict] = []
-    frames: Dict[int, Any] = {}
-    title: str = ""
-    modal: bool = False
-    messages: List[str] = []
+    def __init__(self) -> None:
+        self.pw: Any = None
+        self.browser: Any = None  # the browser, when this state started one for itself
+        self.context: Any = None
+        self.page: Any = None
+        self.launched_with: Optional[tuple] = None
+        self.next_ref: int = 1
+        self.items: List[dict] = []
+        self.frames: Dict[int, Any] = {}
+        self.title: str = ""
+        self.modal: bool = False
+        self.messages: List[str] = []
+        self.space: dict = {"key": "", "confined": False, "local_pages_port": 0}
 
 
-_S = _State()
+_S = _State()  # the state of the space whose job the worker thread is running
+_STATES: Dict[str, _State] = {"": _S}
+_SHARED: Dict[str, Any] = {"pw": None, "confined_browser": None, "proxy": None}
+
+
+def _space() -> dict:
+    """The browser space of the session calling a tool (read on that session's thread)."""
+    try:
+        from agentlib.session_context import current_session
+
+        sess = current_session()
+    except Exception:
+        sess = None
+    given = getattr(sess, "browser_space", None) or {}
+    confined = bool(getattr(sess, "confine_dir", None))
+    return {
+        "key": str(given.get("key") or ("confined" if confined else "")),
+        "confined": confined,
+        "local_pages_port": int(given.get("local_pages_port") or 0),
+    }
+
+
+def _local_page(url: str, space: dict) -> bool:
+    """True for a page the host itself serves to this space (``agent_http``'s published pages)."""
+    p = urlparse(url)
+    port = int(space.get("local_pages_port") or 0)
+    return bool(port) and p.scheme == "http" and p.hostname in ("127.0.0.1", "localhost") and p.port == port and p.path.startswith("/p/")
 _JOBS: "queue.Queue[tuple]" = queue.Queue()
 _WORKER: Optional[threading.Thread] = None
 _WORKER_LOCK = threading.Lock()
@@ -542,7 +576,18 @@ def _on_browser_thread(fn: Callable[[], str]) -> str:
             _WORKER.start()
     box: dict = {}
     done = threading.Event()
-    _JOBS.put((fn, box, done))
+    space = _space()
+
+    def job() -> str:
+        global _S
+        state = _STATES.get(space["key"])
+        if state is None:
+            state = _STATES[space["key"]] = _State()
+        state.space = space
+        _S = state
+        return fn()
+
+    _JOBS.put((job, box, done))
     done.wait()
     if "error" in box:
         raise box["error"]
@@ -583,27 +628,37 @@ def _launch() -> Any:
     from playwright.sync_api import sync_playwright
 
     cfg = _config()
+    confined = bool(_S.space.get("confined"))
+    if confined:
+        # Never a window on the computer this runs on, never the owner's saved logins.
+        cfg = {"engine": "chromium", "headless": True, "executable": "", "profile_dir": ""}
     engine, err = _normalize_engine(str(cfg.get("engine") or ""))
     if err:
         raise ValueError(err)
     headless = bool(cfg.get("headless", True))
     executable = os.path.expanduser(str(cfg.get("executable") or "").strip())
     profile = os.path.expanduser(str(cfg.get("profile_dir") or "").strip())
-    key = (engine, headless, executable, profile)
+    key = (engine, headless, executable, profile, confined)
     if _S.page is not None and _S.launched_with == key:
         return _S.page
     _teardown()
-    pw = sync_playwright().start()
+    if _SHARED["pw"] is None:
+        _SHARED["pw"] = sync_playwright().start()
+    pw = _SHARED["pw"]
     kind = pw.chromium if engine == "chromium" else pw.webkit
     opts: dict = {"headless": headless}
     if executable and engine == "chromium":
         if not os.path.isfile(executable):
-            pw.stop()
+            _stop_shared_if_unused()
             raise ValueError(f"browser error: browser_executable {executable!r} is not a file")
         opts["executable_path"] = executable
     size = {"width": 1280, "height": 900}
     try:
-        if profile:
+        if confined:
+            browser = None
+            context = _confined_browser(pw).new_context(viewport=size)
+            page = context.new_page()
+        elif profile:
             os.makedirs(profile, exist_ok=True)
             context = kind.launch_persistent_context(profile, viewport=size, **opts)
             browser = None
@@ -613,12 +668,45 @@ def _launch() -> Any:
             context = browser.new_context(viewport=size)
             page = context.new_page()
     except Exception:
-        pw.stop()
+        _stop_shared_if_unused()
         raise
     _S.pw, _S.browser, _S.context, _S.page, _S.launched_with = pw, browser, context, page, key
     _S.next_ref, _S.items, _S.frames, _S.messages = 1, [], {}, []
     _watch_page(page)
     return page
+
+
+def _confined_browser(pw: Any) -> Any:
+    """The one browser that confined spaces share, each with a context of its own. It has no
+    window, and reaches the network only through a proxy that connects to public addresses."""
+    if _SHARED["confined_browser"] is None:
+        from agentlib.egress import PublicOnlyProxy
+
+        if _SHARED["proxy"] is None:
+            proxy = PublicOnlyProxy(local_port=int(_S.space.get("local_pages_port") or 0))
+            proxy.start()
+            _SHARED["proxy"] = proxy
+        _SHARED["confined_browser"] = pw.chromium.launch(
+            headless=True,
+            # "<-loopback>": this computer's own addresses go to the proxy too, which refuses them.
+            proxy={"server": f"http://127.0.0.1:{_SHARED['proxy'].port}", "bypass": "<-loopback>"},
+        )
+    return _SHARED["confined_browser"]
+
+
+def _stop_shared_if_unused() -> List[str]:
+    """Stop Playwright (and the browser confined spaces share) once no space has a page."""
+    msg: List[str] = []
+    if any(st.context is not None for st in _STATES.values()):
+        return msg
+    for name in ("confined_browser", "pw"):
+        thing, _SHARED[name] = _SHARED[name], None
+        try:
+            if thing is not None:
+                thing.close() if name == "confined_browser" else thing.stop()
+        except Exception as e:
+            msg.append(f"{name} stop: {e}")
+    return msg
 
 
 def _teardown() -> List[str]:
@@ -629,15 +717,29 @@ def _teardown() -> List[str]:
                 closer.close()
         except Exception as e:
             msg.append(f"{name} close: {e}")
-    try:
-        if _S.pw is not None:
-            _S.pw.stop()
-    except Exception as e:
-        msg.append(f"playwright stop: {e}")
     _S.pw = _S.browser = _S.context = _S.page = None
     _S.launched_with = None
     _S.items, _S.frames, _S.messages = [], {}, []
+    msg.extend(_stop_shared_if_unused())
     return msg
+
+
+def close_space(key: str) -> None:
+    """Close the browser of one space and forget it (a host calls this when a chat ends)."""
+    if _WORKER is None or not key or key not in _STATES:
+        return
+
+    def run() -> str:
+        global _S
+        state = _STATES.pop(key, None)
+        if state is not None:
+            _S = state
+            _teardown()
+        return ""
+
+    done = threading.Event()
+    _JOBS.put((run, {}, done))
+    done.wait(30)
 
 
 def _settle(page: Any) -> None:
@@ -844,6 +946,13 @@ def browser_open(params: dict) -> str:
     err = _url_allowed(url)
     if err:
         return err
+    space = _space()
+    if space["confined"] and not _local_page(url, space):
+        from agentlib import confine
+
+        why = confine.url_refusal(url)
+        if why:
+            return f"browser error: {why}"
 
     def run() -> str:
         page = _launch()
