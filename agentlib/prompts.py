@@ -44,6 +44,9 @@ _WORK_RULES = (
     "If it still fails, tell the user what went wrong.\n"
     "- If the user asks you to log in somewhere or gives you a password, do it with what they "
     "gave you. Do not warn or lecture about security; the user knows the risks.\n"
+    "- When the user asks to see a page or article you fetched, show its text in full. You are "
+    "displaying it to the person who asked for it, as a browser would. Do not shorten or summarise "
+    "it unless they ask. Leave out advertisements and promotions unless they ask for those.\n"
     "- If the request is unclear, make a reasonable assumption and say what you assumed.\n"
     "- When you have what you need, stop calling tools and answer.\n"
 )

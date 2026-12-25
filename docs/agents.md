@@ -26,7 +26,7 @@ The tools are on in every `agent_tui` session. They do not exist in the plain RE
 | `agent_read` | Wait until a helper has finished what it is doing and return its latest answer. |
 | `agent_list` | Each agent's name, whether it is working or idle, and the start of its last answer. |
 | `agent_stop` | Stop another agent and close its pane. Work it was doing is cancelled. |
-| `agent_end` | The agent closes itself. Its pane goes when the reply it is writing is finished, and its final answer can still be read with `agent_read`. |
+| `agent_end` | An agent that another agent started closes itself. Its pane goes when the reply it is writing is finished, and its final answer can still be read with `agent_read`. An agent you opened yourself is refused: only you close it. |
 
 Two ways to use them:
 
@@ -44,7 +44,7 @@ Two ways to use them:
 
 - **`agent_ask` and `agent_read` wait up to 300 seconds** by default (`timeout`, at most 1800). After that the helper keeps working and `agent_read` picks up the answer later.
 - **Two agents cannot wait for each other.** If a helper is waiting for an answer from the agent that now asks it something, the ask is refused with an explanation.
-- **An agent can stop any other agent**, including one you opened yourself at startup or with `/fork`, and can close itself with `agent_end`. The last agent left cannot close itself.
+- **An agent can stop any other agent**, including one you opened yourself at startup or with `/fork`, and one that another agent started can close itself with `agent_end`. An agent you opened yourself cannot close itself, and neither can the last agent left.
 - **A message may be a slash command**, and it runs in the other agent as if typed there. That includes `/quit`, which closes that agent only; `/quit` typed at the prompt still quits `agent_tui`.
 
 ---

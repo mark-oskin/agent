@@ -354,6 +354,16 @@ def test_tui_an_agent_can_end_itself_and_its_answer_stays_readable(monkeypatch, 
     _tui(monkeypatch, tmp_path, body)
 
 
+def test_tui_an_agent_the_user_opened_cannot_end_itself(monkeypatch, tmp_path):
+    async def body(app, call, pilot):
+        # Two agents are open, and no agent started the one calling: only the user closes it.
+        assert "no agent started you" in await call("agent_end")
+        await pilot.pause()
+        assert app._lane_labels == ["main", "other"] and not app._stopping
+
+    _tui(monkeypatch, tmp_path, body)
+
+
 def test_tui_the_only_agent_cannot_end_itself(monkeypatch, tmp_path):
     async def body(app, call, pilot):
         await call("agent_stop", name="other")

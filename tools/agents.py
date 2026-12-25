@@ -370,8 +370,10 @@ TOOLSET = {
         ),
         _tool(
             "agent_end",
-            "Close yourself: this agent ends when the reply it is writing is finished. Use it when your "
-            "work is done and you will not be needed again. To close a different agent, use agent_stop.",
+            "Only for an agent that another agent started with agent_start or agent_fork: close yourself "
+            "once the task you were given is done, so the agent that started you can read your final "
+            "answer. Never call it when you are answering the user; just answer. To close a different "
+            "agent, use agent_stop.",
             _schema({}, []),
             agent_end,
             aliases=("agent_terminate", "end_agent", "agent_exit"),

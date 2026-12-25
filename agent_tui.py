@@ -1972,6 +1972,8 @@ class AgentTuiApp(App[None]):
             k = self._fork_new_lane(nm, [], parent, switch_to_new=False, clean=not copy)
             if k is None:
                 return {"ok": False, "error": f'could not start "{nm}".'}
+            # Only an agent another agent started may close itself (agent_end).
+            self._sessions[k].started_by_agent = True
             self._ended_answers.pop(nm.casefold(), None)
             return {"ok": True, "name": nm}
 
@@ -2082,6 +2084,11 @@ class AgentTuiApp(App[None]):
                 return {"ok": False, "error": "this agent is already closing."}
             if self._n - len(self._stopping) <= 1:
                 return {"ok": False, "error": "you are the only agent, so there is nothing to hand back to. Just answer."}
+            if not getattr(caller, "started_by_agent", False):
+                return {
+                    "ok": False,
+                    "error": "no agent started you: the user is talking to you, and closes agents themselves. Just answer.",
+                }
             label = self._lane_labels[k]
             self._lane_turn_queues.pop(k, None)
             self._mark_stopping(k)
